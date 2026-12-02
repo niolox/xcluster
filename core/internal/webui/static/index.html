@@ -61,7 +61,7 @@
     <input id="cf" name="cloudflareToken" type="password" autocomplete="off" placeholder="leer lassen = unverändert">
     <label for="tt">Cloudflare-Tunnel-Token (bei CGNAT) <span id="ttState" class="muted"></span></label>
     <input id="tt" name="tunnelToken" type="password" autocomplete="off" placeholder="leer lassen = unverändert">
-    <p class="row"><button>Speichern</button><button type="button" class="secondary" id="dns">DNS jetzt aktualisieren</button></p>
+    <p class="row"><button>Speichern</button><span><button type="button" class="secondary" id="doctor">Systemprüfung</button> <button type="button" class="secondary" id="dns">DNS jetzt aktualisieren</button></span></p>
   </form>
 </main>
 <script>
@@ -93,6 +93,7 @@ async function refresh() {
         <a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.url)}</a>
         ${a.tunnelTarget ? `<br><span class="muted">Tunnel-Ziel in Cloudflare: <code>${esc(a.tunnelTarget)}</code></span>` : ""}</div>
       <div class="row"><span class="badge ${esc(a.state)}">${esc(a.state)}</span>
+        <button class="secondary" data-backup="${esc(a.id)}">Backup</button>
         <button class="danger" data-remove="${esc(a.id)}">Entfernen</button></div>
     </div></div>`).join("") : '<p class="muted">Noch keine Apps.</p>';
 
@@ -117,6 +118,15 @@ $("#install").addEventListener("submit", async e => {
 });
 
 $("#apps").addEventListener("click", async e => {
+  const b = e.target.dataset.backup;
+  if (b) {
+    e.target.disabled = true;
+    say("Backup läuft…");
+    try { const r = await call("POST", "/api/apps/" + encodeURIComponent(b) + "/backup"); say("Backup gespeichert:\n" + r.files.join("\n")); }
+    catch (err) { say(err.message, true); }
+    e.target.disabled = false;
+    return;
+  }
   const id = e.target.dataset.remove;
   if (!id) return;
   e.target.disabled = true;
@@ -143,6 +153,15 @@ $("#settings").addEventListener("submit", async e => {
 $("#dns").addEventListener("click", async () => {
   try { const r = await call("POST", "/api/dns/sync"); say((r.report || []).join("\n") + (r.error ? "\nFehler: " + r.error : ""), !!r.error); }
   catch (err) { say(err.message, true); }
+});
+
+$("#doctor").addEventListener("click", async () => {
+  say("Prüfe…");
+  try {
+    const r = await call("GET", "/api/doctor");
+    const mark = { ok: "OK    ", warn: "Hinweis", fail: "Fehler" };
+    say(r.map(c => `${mark[c.status] || c.status}  ${c.name}: ${c.detail}`).join("\n"), r.some(c => c.status === "fail"));
+  } catch (err) { say(err.message, true); }
 });
 
 refresh();

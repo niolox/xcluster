@@ -1,38 +1,28 @@
-# Annahmen und Grenzen des Linux-MVP
+# Annahmen und Grenzen
 
-Diese Entscheidungen habe ich ohne Rückfrage getroffen. Alle lassen sich ändern.
+Diese Entscheidungen stammen aus dem Architekturplan oder wurden beim Bau des
+Go-Kerns ohne Rückfrage getroffen. Alle lassen sich ändern.
 
-1. **Sprache und Laufzeit:** Python 3 nur mit Standardbibliothek. Läuft auf fast
-   jedem Linux ohne Zusatzpakete und lässt sich später auf Windows übertragen.
-   Für Android wird ein anderer Ansatz nötig sein (dort gibt es kein Docker).
-2. **Docker + Compose** als Grundlage. Jede App ist ein Satz Container, das macht
-   Nextcloud, Immich usw. später zu "nur einer weiteren Vorlage".
-3. **Caddy** als Reverse-Proxy, weil er HTTPS-Zertifikate von Let's Encrypt
-   ohne Zusatzkonfiguration holt und erneuert.
-4. **MariaDB 11.4 (LTS)** und `wordpress:6-apache`. Images auf Major-Version
-   gepinnt; `metaflare update` holt Patches.
-5. **Eine Seite pro Rechner im Modus `direct`**, weil Port 80/443 nur einmal
-   belegt werden kann. Mehrere Seiten hinter einem gemeinsamen Caddy sind der
-   nächste Schritt.
-6. **Tunnel = Cloudflare Tunnel**, weil kostenlos und verbreitet. Setzt voraus,
-   dass die Domain bei Cloudflare liegt.
-7. **Öffentliche IP** wird über `api.ipify.org` ermittelt (nur bei `metaflare dns`).
-8. **CGNAT** lässt sich vom Rechner aus nicht sicher erkennen; das Tool gibt
-   eine Anleitung zum Vergleich mit der Router-WAN-IP.
-9. **Daten** liegen als Ordner unter `~/metaflare/<domain>/data` (keine
-   Docker-Volumes), damit Backups und Umzüge einfach sind.
-10. **Kein DynDNS, keine automatischen Backups, keine grafische Oberfläche** im MVP.
+1. **Sprache:** Go ohne externe Module. Eine statische Datei für Linux (amd64/arm64),
+   später auch für die WSL2-Distribution unter Windows und die Android-Lite-Variante.
+   Der frühere Python-MVP wurde nach der Migration entfernt (Entscheidung vom 3.12.2026).
+2. **Container:** Docker- oder Podman-API direkt, ohne Docker Compose. Jede App ist
+   eine Vorlage aus mehreren Containern in einem eigenen Netzwerk.
+3. **Caddy** als gemeinsamer Reverse-Proxy für alle Apps, weil er HTTPS-Zertifikate
+   von Let's Encrypt ohne Zusatzkonfiguration holt und per Admin-API umkonfigurierbar ist.
+4. **Images auf Major-Versionen gepinnt** (`mariadb:11.4`, `wordpress:6-apache`, `caddy:2`).
+   Ein Update-Mechanismus kommt in Phase 2.
+5. **Daten als Ordner** unter `~/metaflare/apps/<name>/data` (keine Docker-Volumes),
+   damit Backups und Umzüge einfach sind. Entfernen einer App löscht keine Daten.
+6. **Backups** laufen in den Containern (Datenbank-Dump, `tar` der Dateien), damit
+   Dateirechte im Container kein Problem sind. Ziel: `~/metaflare/backups/<name>/<zeit>/`.
+7. **Tunnel = Cloudflare Tunnel**, weil kostenlos und verbreitet. Setzt voraus, dass
+   die Domain bei Cloudflare liegt.
+8. **DNS-Automatik nur für Cloudflare.** Andere Anbieter: Einträge von Hand, der Kern
+   prüft sie mit `metaflared doctor`.
+9. **Öffentliche IP** über `api.ipify.org` / `api6.ipify.org`.
+10. **CGNAT** lässt sich vom Gerät aus nicht sicher erkennen; der Kern warnt bei
+    Adressen aus 100.64.0.0/10 und erklärt den Vergleich mit der Router-WAN-IP.
+11. **Oberfläche ohne Login**, dafür nur auf 127.0.0.1 erreichbar.
 
-## Getestet
-
-- Unit-Tests für Konfiguration, Vorlagen, `init` und DNS-/CGNAT-Logik.
-- Ende-zu-Ende im Modus `local`: Container starten, WordPress-Installation über
-  HTTPS durch Caddy abgeschlossen, Links korrekt auf `https://`, `metaflare backup`
-  erzeugt DB-Dump und Datei-Archiv.
-- `caddy validate` für die erzeugte Caddyfile im Modus `direct` (mit `--www` und `--staging`),
-  `docker compose config` für `direct` und `tunnel`.
-
-## Nicht getestet
-
-- Echtes Let's-Encrypt-Zertifikat mit echter Domain (braucht öffentlich erreichbaren Rechner).
-- Echter Cloudflare Tunnel (braucht Cloudflare-Konto und Token).
+Was getestet ist und was nicht, steht in [`core/README.md`](../core/README.md#getestet).

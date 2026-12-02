@@ -1,99 +1,66 @@
-# xcluster / metaflare
+# xcluster / Metaflare
 
-Ziel des Projekts: Windows-, Linux- und Android-Geräte mit wenigen Befehlen zu
+Ziel des Projekts: Windows-, Linux- und Android-Geräte mit wenigen Klicks zu
 Self-Hosting-Servern machen (Medienserver, Webserver, Nextcloud, Immich,
-WordPress), erreichbar über eine eigene Domain.
+WordPress), erreichbar über eine eigene Domain per HTTPS.
 
-Dieser Stand ist der **erste MVP für Linux**: das Kommandozeilen-Tool
-`metaflare` richtet einen **WordPress-Blog mit HTTPS unter deiner Domain** ein.
+Aktueller Stand: **Phase 1 für Linux.** Der Kern `metaflared` installiert
+WordPress-Blogs und statische Websites, auch mehrere auf einem Gerät, jeweils
+unter ihrer eigenen Adresse mit automatischem HTTPS.
 
-> **Neu: Go-Kern mit Web-Oberfläche** in [`core/`](core/README.md). Er betreibt
-> mehrere Apps (WordPress, statische Seiten) hinter einem gemeinsamen Caddy,
-> unterstützt Podman und Docker und setzt DNS-Einträge bei Cloudflare.
-> Langfristig soll er das Python-Werkzeug ablösen.
-
-## Was passiert technisch?
+## Wie es funktioniert
 
 ```
-Internet ──> Router (Port 80/443) ──> Caddy (HTTPS, Let's Encrypt) ──> WordPress ──> MariaDB
-                    oder
-Internet ──> Cloudflare ──(ausgehender Tunnel, kein offener Port)──> WordPress ──> MariaDB
+Internet ──> Router (80/443) ──> Caddy (HTTPS) ──> blog.example.de  → WordPress + MariaDB
+                                               └─> www.example.de   → statische Seite
+               oder
+Internet ──> Cloudflare ──(ausgehender Tunnel, kein offener Port)──> App
 ```
 
-Alles läuft in Docker-Containern. Pro Seite legt `metaflare` einen Ordner an
-(Standard `~/metaflare/<domain>`) mit `docker-compose.yml`, `Caddyfile`,
-`.env` (zufällige Passwörter, nur für dich lesbar) und `data/` (alle Daten).
+Alle Apps laufen in Containern (Podman oder Docker). Der Kern steuert sie über die
+Container-API, betreibt einen gemeinsamen Caddy, setzt auf Wunsch DNS-Einträge bei
+Cloudflare und liefert eine Web-Oberfläche auf `http://127.0.0.1:8470` aus.
 
 ## Voraussetzungen
 
-- Linux mit Docker und dem Compose-Plugin (`metaflare doctor` prüft das)
-- Python 3.9 oder neuer (keine weiteren Pakete nötig)
+- Linux mit Podman oder Docker
+- Go 1.24 oder neuer zum Bauen (ein fertiges Paket folgt)
 - Eine eigene Domain, bei der du DNS-Einträge setzen kannst
-
-## Installation
-
-```bash
-git clone https://github.com/niolox/xcluster.git
-cd xcluster
-pipx install .            # oder: pip install --user .
-# ohne Installation geht auch: python3 -m metaflare ...
-```
 
 ## Schnellstart
 
-**Variante A: Portweiterleitung (normaler Internetanschluss mit eigener IPv4)**
-
 ```bash
-metaflare doctor                                   # Docker & Ports prüfen
-metaflare init --domain blog.example.de --email du@example.de
-metaflare dns                                      # zeigt, welchen DNS-Eintrag du brauchst
-# DNS-Eintrag setzen, im Router 80 + 443 weiterleiten (siehe docs/DNS.md)
-metaflare up
+git clone https://github.com/niolox/xcluster.git
+cd xcluster/core
+go build -o ~/.local/bin/metaflared ./cmd/metaflared
+metaflared                 # dann http://127.0.0.1:8470 öffnen
 ```
 
-Dann `https://blog.example.de` öffnen und die WordPress-Einrichtung abschließen.
+In der Oberfläche:
 
-**Variante B: Cloudflare Tunnel (bei CGNAT / DS-Lite / keine Portfreigabe möglich)**
+1. **Einstellungen:** E-Mail für Let's Encrypt eintragen. Liegt die Domain bei
+   Cloudflare, ein API-Token für DNS eintragen. Hinter CGNAT stattdessen ein
+   Tunnel-Token ([Anleitung](docs/CGNAT-Tunnel.md)).
+2. **Neue App:** Vorlage wählen, Name und Adresse eingeben, installieren.
+3. **Systemprüfung:** zeigt, ob Ports, öffentliche IP und DNS passen
+   ([DNS und Portfreigabe](docs/DNS.md)).
 
-```bash
-metaflare init --domain blog.example.de --mode tunnel --tunnel-token <TOKEN>
-metaflare up
-```
-
-Wie man an das Token kommt: [docs/CGNAT-Tunnel.md](docs/CGNAT-Tunnel.md).
-
-**Variante C: Nur lokal ausprobieren**
-
-```bash
-metaflare init --mode local --domain localhost --http-port 8080 --https-port 8443
-metaflare up        # dann https://localhost:8443 (selbstsigniertes Zertifikat)
-```
+Nur lokal ausprobieren: „Nur lokal testen“ anhaken und Adressen wie `blog.localhost` nutzen.
 
 ## Befehle
 
 | Befehl | Zweck |
 |---|---|
-| `metaflare init` | Neue Seite anlegen (`--mode direct\|tunnel\|local`, `--www`, `--staging`) |
-| `metaflare up` / `down` | Starten / Stoppen (Daten bleiben erhalten) |
-| `metaflare status` | Zustand der Container |
-| `metaflare logs [caddy\|wordpress\|db\|cloudflared] -f` | Logs |
-| `metaflare dns` | DNS-Eintrag, öffentliche IP, CGNAT-Hinweise prüfen |
-| `metaflare doctor` | Docker und Ports prüfen |
-| `metaflare backup` | Datenbank-Dump + WordPress-Dateien nach `backups/` |
-| `metaflare update` | Neue Images holen und neu starten |
+| `metaflared` | Kern starten (Oberfläche und API) |
+| `metaflared status` | Apps und ihr Zustand |
+| `metaflared doctor` | Engine, Ports, öffentliche IP, DNS prüfen |
+| `metaflared backup <name>` | Datenbank-Dump und Dateien einer App sichern |
 
-Mehrere Seiten: jeweils mit `--dir <ordner>` ansprechen.
+Dauerbetrieb als systemd-Benutzerdienst: [`core/packaging/metaflared.service`](core/packaging/metaflared.service).
+Details, API und Aufbau: [`core/README.md`](core/README.md). Annahmen: [`docs/ANNAHMEN.md`](docs/ANNAHMEN.md).
 
-## Annahmen und Grenzen dieses MVP
+## Wie es weitergeht
 
-Siehe [docs/ANNAHMEN.md](docs/ANNAHMEN.md).
-
-## Tests
-
-```bash
-python3 -m unittest discover -s tests -t .
-```
-
-## Lizenz
-
-Apache 2.0
+Laut [Architekturplan](https://claude.ai/artifact/EaeujaPG2J5vEpuX4NG4mw):
+Phase 2 bringt Nextcloud, Immich und Jellyfin sowie automatische Backups und Updates,
+Phase 3 Windows (über WSL2), Phase 4 eine Android-Lite-Variante.

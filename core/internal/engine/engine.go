@@ -342,3 +342,105 @@ func (c *Client) ListContainers(ctx context.Context, key, value string) ([]Conta
 	err := c.do(ctx, http.MethodGet, "/containers/json", url.Values{"all": {"1"}, "filters": {string(f)}}, nil, &out)
 	return out, err
 }
+
+// Exec runs cmd inside a running container, writes its stdout to stdout and
+// fails when the command exits non-zero (with the end of stderr in the error).
+// The output stream is the engine's multiplexed format: 8-byte frame headers
+// (stream type, 3 zero bytes, big-endian payload length) before each chunk.
+func (c *Client) Exec(ctx context.Context, container string, cmd []string, stdout io.Writer) error {
+	var created struct {
+		ID string `json:"Id"`
+	}
+	if err := c.do(ctx, http.MethodPost, "/containers/"+url.PathEscape(container)+"/exec", nil, map[string]any{
+		"AttachStdout": true, "AttachStderr": true, "Tty": false, "Cmd": cmd,
+	}, &created); err != nil {
+		return err
+	}
+	b, _ := json.Marshal(map[string]any{"Detach": false, "Tty": false})
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/exec/"+url.PathEscape(created.ID)+"/start", bytes.NewReader(b))
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := c.hc.Do(req)
+	if err != nil {
+		return fmt.Errorf("exec in %s: %w", container, err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		msg, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+		return fmt.Errorf("exec in %s: HTTP %d: %s", container, resp.StatusCode, strings.TrimSpace(string(msg)))
+	}
+	stderr := &tailBuffer{max: 2048}
+	if err := demux(resp.Body, stdout, stderr); err != nil {
+		return fmt.Errorf("exec in %s: %w", container, err)
+	}
+	var info struct {
+		ExitCode int  `json:"ExitCode"`
+		Running  bool `json:"Running"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/exec/"+url.PathEscape(created.ID)+"/json", nil, nil, &info); err != nil {
+		return err
+	}
+	if info.ExitCode != 0 {
+		return fmt.Errorf("%s in %s exited with %d: %s", cmd[0], container, info.ExitCode, strings.TrimSpace(stderr.String()))
+	}
+	return nil
+}
+
+func demux(r io.Reader, stdout, stderr io.Writer) error {
+	hdr := make([]byte, 8)
+	for {
+		if _, err := io.ReadFull(r, hdr); err == io.EOF {
+			return nil
+		} else if err != nil {
+			return err
+		}
+		n := int64(hdr[4])<<24 | int64(hdr[5])<<16 | int64(hdr[6])<<8 | int64(hdr[7])
+		w := stdout
+		if hdr[0] == 2 {
+			w = stderr
+		}
+		if _, err := io.CopyN(w, r, n); err != nil {
+			return err
+		}
+	}
+}
+
+// tailBuffer keeps the last max bytes written to it.
+type tailBuffer struct {
+	max int
+	b   []byte
+}
+
+func (t *tailBuffer) Write(p []byte) (int, error) {
+	t.b = append(t.b, p...)
+	if len(t.b) > t.max {
+		t.b = t.b[len(t.b)-t.max:]
+	}
+	return len(p), nil
+}
+
+func (t *tailBuffer) String() string { return string(t.b) }
+
+// Version returns the engine's name and version, e.g. "Docker Engine 29.0"
+// or "Podman Engine 5.4".
+func (c *Client) Version(ctx context.Context) (string, error) {
+	var v struct {
+		Version    string `json:"Version"`
+		Components []struct {
+			Name string `json:"Name"`
+		} `json:"Components"`
+	}
+	if err := c.do(ctx, http.MethodGet, "/version", nil, nil, &v); err != nil {
+		return "", err
+	}
+	name := "Engine"
+	if len(v.Components) > 0 {
+		name = v.Components[0].Name // "Engine" for Docker, "Podman Engine" for Podman
+	}
+	if name == "Engine" {
+		name = "Docker Engine"
+	}
+	return name + " " + v.Version, nil
+}

@@ -29,5 +29,17 @@
       },
       "data": ["wordpress:/var/www/html"]
     }
+  ],
+  "backup": [
+    {
+      "service": "db",
+      "file": "db.sql",
+      "cmd": ["sh", "-c", "mariadb-dump -u root -p\"$MARIADB_ROOT_PASSWORD\" --single-transaction --databases \"$MARIADB_DATABASE\""]
+    },
+    {
+      "service": "wordpress",
+      "file": "wordpress.tar.gz",
+      "cmd": ["tar", "czf", "-", "-C", "/var/www/html", "."]
+    }
   ]
 }

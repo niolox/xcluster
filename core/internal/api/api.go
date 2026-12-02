@@ -41,6 +41,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /api/apps", s.listApps)
 	mux.HandleFunc("POST /api/apps", s.install)
 	mux.HandleFunc("DELETE /api/apps/{id}", s.remove)
+	mux.HandleFunc("POST /api/apps/{id}/backup", s.backup)
+	mux.HandleFunc("GET /api/doctor", s.doctor)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	mux.HandleFunc("POST /api/dns/sync", s.syncDNS)
@@ -162,6 +164,21 @@ func (s *Server) remove(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+func (s *Server) backup(w http.ResponseWriter, r *http.Request) {
+	res, err := s.M.Backup(r.Context(), r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+func (s *Server) doctor(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.M.Doctor(ctx))
 }
 
 // settingsView hides tokens; it only says whether they are set.

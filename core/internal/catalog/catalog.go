@@ -40,16 +40,26 @@ type Service struct {
 	Data []string `json:"data,omitempty"`
 }
 
+// BackupStep runs Cmd inside the app's Service container and stores its
+// standard output in File (e.g. a database dump or a tar of the files).
+// Running inside the container avoids file ownership problems on the host.
+type BackupStep struct {
+	Service string   `json:"service"`
+	File    string   `json:"file"`
+	Cmd     []string `json:"cmd"`
+}
+
 // Template is a catalog entry.
 type Template struct {
-	ID          string    `json:"id"`
-	Name        string    `json:"name"`
-	Description string    `json:"description"`
-	MinRAMMB    int       `json:"minRamMB"`
-	Static      bool      `json:"static,omitempty"`
-	Secrets     []string  `json:"secrets,omitempty"`
-	Entry       Entry     `json:"entry"`
-	Services    []Service `json:"services,omitempty"`
+	ID          string       `json:"id"`
+	Name        string       `json:"name"`
+	Description string       `json:"description"`
+	MinRAMMB    int          `json:"minRamMB"`
+	Static      bool         `json:"static,omitempty"`
+	Secrets     []string     `json:"secrets,omitempty"`
+	Entry       Entry        `json:"entry"`
+	Services    []Service    `json:"services,omitempty"`
+	Backup      []BackupStep `json:"backup,omitempty"`
 }
 
 // Validate checks a template for obvious mistakes.
@@ -80,6 +90,11 @@ func (t *Template) Validate() error {
 			if !ok || sub == "" || !strings.HasPrefix(target, "/") || strings.Contains(sub, "..") || strings.Contains(sub, "/") {
 				return fmt.Errorf("template %s: bad data mapping %q", t.ID, d)
 			}
+		}
+	}
+	for _, b := range t.Backup {
+		if !seen[b.Service] || len(b.Cmd) == 0 || b.File == "" || strings.ContainsAny(b.File, "/\\") || strings.HasPrefix(b.File, ".") {
+			return fmt.Errorf("template %s: bad backup step for %q", t.ID, b.Service)
 		}
 	}
 	if !seen[t.Entry.Service] || t.Entry.Port <= 0 {

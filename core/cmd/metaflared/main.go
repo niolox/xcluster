@@ -44,10 +44,14 @@ func main() {
 	adminURL := flag.String("caddy-admin", "http://127.0.0.1:2019", "Caddy admin API")
 	dyndns := flag.Duration("dyndns-interval", 10*time.Minute, "how often to refresh DNS records (0 = never)")
 	showVersion := flag.Bool("version", false, "print the version and exit")
+	flag.Usage = usage
 	flag.Parse()
 	if *showVersion {
 		fmt.Println(version)
 		return
+	}
+	if flag.NArg() > 0 {
+		os.Exit(client("http://"+*listen, flag.Args()))
 	}
 	if err := run(*listen, *dataDir, *socket, *adminURL, *dyndns); err != nil {
 		log.Fatal(err)

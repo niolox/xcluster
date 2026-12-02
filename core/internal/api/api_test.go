@@ -104,3 +104,19 @@ func TestSettingsHideTokens(t *testing.T) {
 		t.Fatalf("bad email: %d", rec.Code)
 	}
 }
+
+func TestBackupAndDoctor(t *testing.T) {
+	h, _ := newServer(t)
+	do(h, "POST", "/api/apps", `{"template":"static","id":"site","host":"site.localhost"}`, true)
+	rec := do(h, "POST", "/api/apps/site/backup", "", true)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "site.tar.gz") {
+		t.Fatalf("backup: %d %s", rec.Code, rec.Body)
+	}
+	if rec := do(h, "POST", "/api/apps/nope/backup", "", true); rec.Code != 400 {
+		t.Fatalf("unknown app: %d", rec.Code)
+	}
+	rec = do(h, "GET", "/api/doctor", "", false)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), "Container-Engine") {
+		t.Fatalf("doctor: %d %s", rec.Code, rec.Body)
+	}
+}

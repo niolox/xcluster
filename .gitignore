@@ -1,8 +1,6 @@
-__pycache__/
-*.egg-info/
-build/
-dist/
-.venv/
-# Erzeugte Seiten (enthalten Passwörter)
+# Go-Builds
+core/dist/
+core/metaflared
+# Lokale Testdaten des Kerns (enthalten Passwörter)
+state.json
 .env
-metaflare-sites/

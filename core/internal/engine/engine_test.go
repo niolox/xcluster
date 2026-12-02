@@ -156,3 +156,46 @@ func TestUnixSocket(t *testing.T) {
 		t.Fatalf("DetectSocket = %q", got)
 	}
 }
+
+func frame(stream byte, s string) []byte {
+	n := len(s)
+	return append([]byte{stream, 0, 0, 0, byte(n >> 24), byte(n >> 16), byte(n >> 8), byte(n)}, s...)
+}
+
+func TestExec(t *testing.T) {
+	exit := 0
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Path == "/containers/mf-blog-db/exec":
+			var b struct{ Cmd []string }
+			json.NewDecoder(r.Body).Decode(&b)
+			if b.Cmd[0] != "dump" {
+				http.Error(w, "bad cmd", 400)
+				return
+			}
+			io.WriteString(w, `{"Id":"e1"}`)
+		case r.URL.Path == "/exec/e1/start":
+			w.Write(frame(1, "hello "))
+			w.Write(frame(2, "warning on stderr"))
+			w.Write(frame(1, "world"))
+		case r.URL.Path == "/exec/e1/json":
+			json.NewEncoder(w).Encode(map[string]any{"ExitCode": exit})
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL, srv.Client())
+	var out strings.Builder
+	if err := c.Exec(context.Background(), "mf-blog-db", []string{"dump"}, &out); err != nil {
+		t.Fatal(err)
+	}
+	if out.String() != "hello world" {
+		t.Fatalf("stdout %q", out.String())
+	}
+	exit = 2
+	err := c.Exec(context.Background(), "mf-blog-db", []string{"dump"}, io.Discard)
+	if err == nil || !strings.Contains(err.Error(), "exited with 2") || !strings.Contains(err.Error(), "warning on stderr") {
+		t.Fatalf("got %v", err)
+	}
+}

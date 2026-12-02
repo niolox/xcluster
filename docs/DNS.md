@@ -1,12 +1,18 @@
-# DNS-Eintrag und Portfreigabe (Modus `direct`)
+# DNS-Eintrag und Portfreigabe (ohne Tunnel)
 
 ## 1. Öffentliche IP herausfinden
 
 ```bash
-metaflare dns
+metaflared doctor
 ```
 
-zeigt deine öffentliche IPv4 (und IPv6, falls vorhanden) und die lokale IP dieses Rechners.
+zeigt deine öffentliche IPv4 (und IPv6, falls vorhanden) und prüft, ob die DNS-Einträge
+deiner Apps schon auf dieses Gerät zeigen. Dasselbe geht in der Oberfläche über
+„Systemprüfung“.
+
+**Einfacher Weg:** Liegt die Domain bei Cloudflare, trage in den Einstellungen ein
+Cloudflare-API-Token ein (Berechtigung *Zone > DNS > Edit*). Dann legt der Kern die
+Einträge selbst an und hält sie aktuell, Schritt 2 und 4 entfallen.
 
 ## 2. DNS-Eintrag beim Domain-Anbieter setzen
 
@@ -17,9 +23,9 @@ bei der Domain einen Eintrag anlegen:
 |---|---|---|---|
 | A | `blog` (bzw. `@` für die Hauptdomain) | deine öffentliche IPv4 | 300 |
 | AAAA (optional) | `blog` | IPv6 **dieses Rechners** (nicht des Routers) | 300 |
-| CNAME (nur mit `--www`) | `www.blog` | `blog.example.de.` | 300 |
+| CNAME (nur mit www-Umleitung) | `www.blog` | `blog.example.de.` | 300 |
 
-Danach `metaflare dns` erneut ausführen, bis der Eintrag als OK angezeigt wird.
+Danach `metaflared doctor` erneut ausführen, bis der Eintrag als OK angezeigt wird.
 Je nach Anbieter dauert das wenige Minuten bis einige Stunden.
 
 > Wenn die Domain bei Cloudflare liegt: Für den ersten Start die Wolke auf
@@ -46,15 +52,16 @@ sudo ufw allow 80/tcp && sudo ufw allow 443
 Private Anschlüsse bekommen oft täglich eine neue IP. Dann den A-Eintrag
 automatisch aktualisieren lassen:
 
-- über die DynDNS-Funktion des Routers (FRITZ!Box: *Internet > Freigaben > DynDNS*), wenn dein Domain-Anbieter DynDNS anbietet
-- oder einen kleinen Dienst wie `ddclient` bzw. ein Container wie `qmcgaw/ddns-updater`
-
-Eingebaute DynDNS-Unterstützung ist für eine spätere Version geplant.
+- eingebaut: mit Cloudflare-API-Token prüft der Kern alle 10 Minuten die IP und
+  aktualisiert A- und AAAA-Einträge (`-dyndns-interval` ändert den Abstand)
+- sonst über die DynDNS-Funktion des Routers (FRITZ!Box: *Internet > Freigaben > DynDNS*),
+  wenn dein Domain-Anbieter DynDNS anbietet
 
 ## Fehlersuche
 
-- `metaflare logs caddy` zeigt, warum ein Zertifikat nicht ausgestellt wurde
-  (meist: DNS zeigt noch nicht auf dich oder Port 80 ist nicht weitergeleitet).
-- Beim Ausprobieren `--staging` nutzen, um nicht in die Rate-Limits von
-  Let's Encrypt zu laufen. Danach `metaflare init ... --force` ohne `--staging`
-  und `rm -rf data/caddy`, dann `metaflare up`.
+- `docker logs mf-caddy` (bzw. `podman logs mf-caddy`) zeigt, warum ein Zertifikat
+  nicht ausgestellt wurde (meist: DNS zeigt noch nicht auf dich oder Port 80 ist nicht
+  weitergeleitet).
+- Beim Ausprobieren in den Einstellungen „Test-Zertifikate“ anhaken, um nicht in die
+  Rate-Limits von Let's Encrypt zu laufen. Danach den Haken entfernen; Caddy holt
+  dann echte Zertifikate.

@@ -5,6 +5,8 @@ package testutil
 import (
 	"context"
 	"fmt"
+	"io"
+	"strings"
 	"sync"
 
 	"github.com/niolox/xcluster/core/internal/engine"
@@ -19,6 +21,8 @@ type FakeEngine struct {
 	Pulled     []string
 	PingErr    error
 	FailCreate string // container name whose creation fails
+	Execs      []string
+	ExecErr    error
 }
 
 // FakeContainer is a container in the fake engine.
@@ -151,6 +155,19 @@ func (f *FakeEngine) ListContainers(_ context.Context, key, value string) ([]eng
 		out = append(out, engine.Container{ID: c.ID, Names: []string{"/" + c.Name}, Image: c.Image, State: c.State, Labels: c.Labels})
 	}
 	return out, nil
+}
+
+// Exec writes "exec <container>: <cmd>" to stdout, or fails with ExecErr.
+func (f *FakeEngine) Exec(_ context.Context, container string, cmd []string, stdout io.Writer) error {
+	f.mu.Lock()
+	err := f.ExecErr
+	f.Execs = append(f.Execs, container+": "+strings.Join(cmd, " "))
+	f.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	_, werr := fmt.Fprintf(stdout, "exec %s: %s", container, strings.Join(cmd, " "))
+	return werr
 }
 
 // ByName returns the container with a name, or nil.

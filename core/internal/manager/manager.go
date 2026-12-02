@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -55,6 +56,7 @@ type Engine interface {
 	StartContainer(ctx context.Context, id string) error
 	RemoveContainer(ctx context.Context, id string) error
 	ListContainers(ctx context.Context, key, value string) ([]engine.Container, error)
+	Exec(ctx context.Context, container string, cmd []string, stdout io.Writer) error
 }
 
 // ProxyLoader pushes a config to Caddy.
@@ -83,6 +85,8 @@ type Manager struct {
 	IPs     IPSource
 	// NewDNS returns a DNS provider for a Cloudflare token. Tests replace it.
 	NewDNS func(token string) DNSProvider
+	// Resolver for the DNS checks of Doctor (default: the system resolver).
+	Resolver Resolver
 
 	mu sync.Mutex
 }

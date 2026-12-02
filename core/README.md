@@ -5,8 +5,7 @@ Er installiert Apps aus einem Katalog als Container, betreibt **einen gemeinsame
 Caddy** für alle Apps (jede unter ihrer eigenen Adresse, automatisch per HTTPS),
 aktualisiert DNS-Einträge bei Cloudflare und liefert eine Web-Oberfläche aus.
 
-Stand: Phase 1 des Plans, nur Linux. Er ersetzt den Python-MVP noch nicht vollständig
-(siehe „Unterschiede zum Python-MVP“).
+Stand: Phase 1 des Plans, nur Linux. Er hat den früheren Python-MVP abgelöst.
 
 ## Was er kann
 
@@ -21,6 +20,8 @@ Stand: Phase 1 des Plans, nur Linux. Er ersetzt den Python-MVP noch nicht vollst
 - **Cloudflare Tunnel:** mit Tunnel-Token startet er `cloudflared`; die Oberfläche zeigt pro
   App das Ziel, das in Cloudflare einzutragen ist.
 - **Daten als Ordner** unter `<data>/apps/<name>/data/…`, Entfernen einer App löscht nie Daten.
+- **Backup** pro App: Datenbank-Dump und Dateien nach `<data>/backups/<name>/<zeit>/` (Rechte 600).
+- **Systemprüfung:** Engine, Datenordner, Caddy, freie Ports, öffentliche IP/CGNAT, DNS jeder App.
 
 ## Starten
 
@@ -29,6 +30,9 @@ cd core
 go build -o metaflared ./cmd/metaflared
 ./metaflared                      # Oberfläche: http://127.0.0.1:8470
 ```
+
+Befehle gegen einen laufenden Kern: `metaflared status`, `metaflared doctor`,
+`metaflared backup <name>`.
 
 Optionen: `-data <ordner>` (Standard `~/metaflare`), `-listen`, `-engine <socket>`,
 `-dyndns-interval`. Dauerbetrieb als systemd-Benutzerdienst: `packaging/metaflared.service`.
@@ -52,6 +56,8 @@ Alle schreibenden Aufrufe brauchen den Header `X-Metaflare-Request: 1`.
 | POST | `/api/apps` | `{"template":"wordpress","id":"blog","host":"blog.example.de","wwwRedirect":true}` |
 | DELETE | `/api/apps/{id}` | Container entfernen, Daten bleiben |
 | GET/PUT | `/api/settings` | E-Mail, Ports, Staging, lokale Zertifikate, Tokens (werden nie zurückgegeben) |
+| POST | `/api/apps/{id}/backup` | Backup anlegen, antwortet mit den Dateipfaden |
+| GET | `/api/doctor` | Systemprüfung |
 | POST | `/api/dns/sync` | DNS-Einträge jetzt aktualisieren |
 
 ## Aufbau
@@ -68,24 +74,14 @@ Alle schreibenden Aufrufe brauchen den Header `X-Metaflare-Request: 1`.
 
 Keine externen Go-Module. Tests: `go test ./...`.
 
-## Unterschiede zum Python-MVP
-
-| | Python-MVP (`metaflare`) | Go-Kern (`metaflared`) |
-|---|---|---|
-| Seiten pro Gerät | eine | beliebig viele hinter einem Caddy |
-| Steuerung | Kommandozeile | Web-Oberfläche + REST-API |
-| Container | Docker Compose | Docker- oder Podman-API direkt |
-| DNS | zeigt nur an, was zu tun ist | setzt Einträge bei Cloudflare, DynDNS |
-| Backup-Befehl | ja | noch nicht (Phase 2) |
-| `doctor` (Portprüfung) | ja | nur Engine-Prüfung |
-
 ## Getestet
 
 - Unit-Tests für alle Pakete mit nachgebauter Engine, Caddy- und Cloudflare-API.
 - Ende-zu-Ende mit echtem Docker 29: Caddy startet, WordPress und eine statische Seite
   laufen parallel unter `blog.localhost` und `site.localhost` per HTTPS, die WordPress-
   Installationsseite lädt, Neustart des Kerns stellt alle Routen wieder her, Entfernen
-  lässt die Daten liegen.
+  lässt die Daten liegen. `metaflared backup` erzeugt einen vollständigen MariaDB-Dump
+  und ein Archiv der WordPress-Dateien, `metaflared doctor` meldet Engine und Caddy korrekt.
 
 **Nicht getestet:** echte Let's-Encrypt-Zertifikate, echter Cloudflare-Tunnel und echte
 Cloudflare-DNS-API (brauchen Domain und Konto), rootless Podman.
@@ -95,4 +91,5 @@ Cloudflare-DNS-API (brauchen Domain und Konto), rootless Podman.
 - Die HTTP→HTTPS-Weiterleitung von Caddy kennt abweichende Host-Ports nicht
   (bei 8080/8443 leitet sie auf 443 um). Mit Portweiterleitung 80→8080/443→8443 passt es.
 - Ändern sich die Ports, wird der Caddy-Container neu erstellt (Zertifikate bleiben).
-- Kein Update- oder Backup-Mechanismus, kein Login für die Oberfläche (sie lauscht nur auf 127.0.0.1).
+- Backups nur auf Knopfdruck (kein Zeitplan, keine Wiederherstellung per Knopf), kein
+  Update-Mechanismus, kein Login für die Oberfläche (sie lauscht nur auf 127.0.0.1).

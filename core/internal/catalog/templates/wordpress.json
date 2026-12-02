@@ -1,0 +1,33 @@
+{
+  "id": "wordpress",
+  "name": "WordPress",
+  "description": "Blog oder Website mit WordPress und MariaDB.",
+  "minRamMB": 1024,
+  "secrets": ["db_password", "db_root_password"],
+  "entry": {"service": "wordpress", "port": 80},
+  "services": [
+    {
+      "name": "db",
+      "image": "mariadb:11.4",
+      "env": {
+        "MARIADB_DATABASE": "wordpress",
+        "MARIADB_USER": "wordpress",
+        "MARIADB_PASSWORD": "{{.Secrets.db_password}}",
+        "MARIADB_ROOT_PASSWORD": "{{.Secrets.db_root_password}}"
+      },
+      "data": ["db:/var/lib/mysql"]
+    },
+    {
+      "name": "wordpress",
+      "image": "wordpress:6-apache",
+      "env": {
+        "WORDPRESS_DB_HOST": "db:3306",
+        "WORDPRESS_DB_NAME": "wordpress",
+        "WORDPRESS_DB_USER": "wordpress",
+        "WORDPRESS_DB_PASSWORD": "{{.Secrets.db_password}}",
+        "WORDPRESS_CONFIG_EXTRA": "if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') { $_SERVER['HTTPS'] = 'on'; }"
+      },
+      "data": ["wordpress:/var/www/html"]
+    }
+  ]
+}

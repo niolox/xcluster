@@ -1,0 +1,7 @@
+{
+  "id": "static",
+  "name": "Statische Website",
+  "description": "Liefert einen Ordner mit HTML-Dateien direkt über Caddy aus, ohne eigenen Container.",
+  "minRamMB": 0,
+  "static": true
+}

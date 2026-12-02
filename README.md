@@ -7,6 +7,11 @@ WordPress), erreichbar über eine eigene Domain.
 Dieser Stand ist der **erste MVP für Linux**: das Kommandozeilen-Tool
 `metaflare` richtet einen **WordPress-Blog mit HTTPS unter deiner Domain** ein.
 
+> **Neu: Go-Kern mit Web-Oberfläche** in [`core/`](core/README.md). Er betreibt
+> mehrere Apps (WordPress, statische Seiten) hinter einem gemeinsamen Caddy,
+> unterstützt Podman und Docker und setzt DNS-Einträge bei Cloudflare.
+> Langfristig soll er das Python-Werkzeug ablösen.
+
 ## Was passiert technisch?
 
 ```

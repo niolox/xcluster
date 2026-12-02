@@ -1,0 +1,18 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "metaflare"
+version = "0.1.0"
+description = "Macht einen Linux-Rechner zum Self-Hosting-Server (MVP: WordPress mit HTTPS unter eigener Domain)."
+readme = "README.md"
+license = { text = "Apache-2.0" }
+requires-python = ">=3.9"
+dependencies = []
+
+[project.scripts]
+metaflare = "metaflare.cli:main"
+
+[tool.setuptools]
+packages = ["metaflare"]

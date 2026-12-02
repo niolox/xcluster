@@ -1,0 +1,8 @@
+__pycache__/
+*.egg-info/
+build/
+dist/
+.venv/
+# Erzeugte Seiten (enthalten Passwörter)
+.env
+metaflare-sites/

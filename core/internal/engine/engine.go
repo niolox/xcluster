@@ -84,26 +84,29 @@ type PortMapping struct {
 
 // ContainerSpec describes a container to create.
 type ContainerSpec struct {
-	Name    string
-	Image   string
-	Cmd     []string
-	Env     map[string]string
-	Labels  map[string]string
-	Binds   []string // "hostpath:/container/path[:ro]"
-	Ports   []PortMapping
-	Network string   // primary network
-	Aliases []string // DNS aliases on the primary network
-	Restart string   // e.g. "unless-stopped"
+	Name       string
+	Image      string
+	Cmd        []string
+	Entrypoint []string
+	ShmSize    int64 // bytes, 0 = engine default
+	Env        map[string]string
+	Labels     map[string]string
+	Binds      []string // "hostpath:/container/path[:ro]"
+	Ports      []PortMapping
+	Network    string   // primary network
+	Aliases    []string // DNS aliases on the primary network
+	Restart    string   // e.g. "unless-stopped"
 }
 
 // Container is a summary returned by ListContainers.
 type Container struct {
-	ID     string            `json:"Id"`
-	Names  []string          `json:"Names"`
-	Image  string            `json:"Image"`
-	State  string            `json:"State"`
-	Status string            `json:"Status"`
-	Labels map[string]string `json:"Labels"`
+	ID      string            `json:"Id"`
+	Names   []string          `json:"Names"`
+	Image   string            `json:"Image"`
+	ImageID string            `json:"ImageID"`
+	State   string            `json:"State"`
+	Status  string            `json:"Status"`
+	Labels  map[string]string `json:"Labels"`
 }
 
 // Name returns the container name without the leading slash.
@@ -295,6 +298,12 @@ func (c *Client) CreateContainer(ctx context.Context, s ContainerSpec) (string, 
 	}
 	if len(s.Cmd) > 0 {
 		body["Cmd"] = s.Cmd
+	}
+	if len(s.Entrypoint) > 0 {
+		body["Entrypoint"] = s.Entrypoint
+	}
+	if s.ShmSize > 0 {
+		body["HostConfig"].(map[string]any)["ShmSize"] = s.ShmSize
 	}
 	if s.Network != "" {
 		body["NetworkingConfig"] = map[string]any{

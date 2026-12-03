@@ -32,6 +32,11 @@ type Settings struct {
 	// TunnelToken, when set, runs cloudflared so apps are reachable without
 	// open ports (CGNAT, DS-Lite). Hostnames are configured in Cloudflare.
 	TunnelToken string `json:"tunnelToken,omitempty"`
+	// AutoBackup backs up every app once a day at BackupHour (local time)
+	// and keeps the newest BackupKeep backups per app.
+	AutoBackup bool `json:"autoBackup,omitempty"`
+	BackupHour int  `json:"backupHour,omitempty"`
+	BackupKeep int  `json:"backupKeep,omitempty"`
 }
 
 // WithDefaults fills unset ports.
@@ -41,6 +46,9 @@ func (s Settings) WithDefaults() Settings {
 	}
 	if s.HTTPSPort == 0 {
 		s.HTTPSPort = 443
+	}
+	if s.BackupKeep <= 0 {
+		s.BackupKeep = 7
 	}
 	return s
 }
@@ -52,7 +60,10 @@ type App struct {
 	Host        string            `json:"host"`
 	WWWRedirect bool              `json:"wwwRedirect,omitempty"`
 	Secrets     map[string]string `json:"secrets,omitempty"`
+	Params      map[string]string `json:"params,omitempty"`
 	CreatedAt   time.Time         `json:"createdAt"`
+	LastBackup  time.Time         `json:"lastBackup,omitzero"`
+	UpdatedAt   time.Time         `json:"updatedAt,omitzero"`
 }
 
 // State is everything the store persists.

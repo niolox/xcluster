@@ -23,6 +23,7 @@ Mit Befehl spricht das Programm einen laufenden Kern an:
   metaflared status          Apps und ihr Zustand
   metaflared doctor          Systemprüfung (Engine, Ports, IP, DNS)
   metaflared backup <name>   Backup einer App anlegen
+  metaflared update <name>   App sichern, neue Images holen, bei Fehler zurückrollen
 
 Optionen:
 `)
@@ -96,6 +97,22 @@ func client(base string, args []string) int {
 			return die(err)
 		}
 		fmt.Println("Backup erstellt:\n  " + strings.Join(res.Files, "\n  "))
+		return 0
+	case "update":
+		if len(args) != 2 {
+			return die(fmt.Errorf("Aufruf: metaflared update <name>"))
+		}
+		var res struct {
+			Message    string
+			RolledBack bool
+		}
+		if err := call(http.MethodPost, "/api/apps/"+url.PathEscape(args[1])+"/update", &res); err != nil {
+			return die(err)
+		}
+		fmt.Println(res.Message)
+		if res.RolledBack {
+			return 1
+		}
 		return 0
 	default:
 		usage()

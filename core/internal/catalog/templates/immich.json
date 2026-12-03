@@ -1,0 +1,56 @@
+{
+  "id": "immich",
+  "name": "Immich",
+  "description": "Fotos und Videos vom Handy sichern und ansehen, ähnlich wie Google Fotos.",
+  "minRamMB": 4096,
+  "secrets": ["db_password"],
+  "entry": {"service": "immich-server", "port": 2283},
+  "services": [
+    {
+      "name": "database",
+      "image": "ghcr.io/immich-app/postgres:14-vectorchord0.4.3-pgvectors0.2.0",
+      "shmSizeMB": 128,
+      "env": {
+        "POSTGRES_USER": "postgres",
+        "POSTGRES_PASSWORD": "{{.Secrets.db_password}}",
+        "POSTGRES_DB": "immich",
+        "POSTGRES_INITDB_ARGS": "--data-checksums"
+      },
+      "data": ["postgres:/var/lib/postgresql/data"]
+    },
+    {
+      "name": "redis",
+      "image": "valkey/valkey:8"
+    },
+    {
+      "name": "immich-machine-learning",
+      "image": "ghcr.io/immich-app/immich-machine-learning:v2",
+      "data": ["model-cache:/cache"]
+    },
+    {
+      "name": "immich-server",
+      "image": "ghcr.io/immich-app/immich-server:v2",
+      "env": {
+        "DB_HOSTNAME": "database",
+        "DB_USERNAME": "postgres",
+        "DB_PASSWORD": "{{.Secrets.db_password}}",
+        "DB_DATABASE_NAME": "immich",
+        "REDIS_HOSTNAME": "redis"
+      },
+      "data": ["library:/data"]
+    }
+  ],
+  "backup": [
+    {
+      "service": "database",
+      "file": "db.sql",
+      "cmd": ["sh", "-c", "pg_dumpall --clean --if-exists -U \"$POSTGRES_USER\""]
+    },
+    {
+      "service": "immich-server",
+      "file": "library.tar.gz",
+      "cmd": ["tar", "czf", "-", "-C", "/data", "."]
+    }
+  ],
+  "notes": "Beim ersten Aufruf legst du das Admin-Konto an. In der Immich-App auf dem Handy die Adresse dieser App als Server eintragen."
+}

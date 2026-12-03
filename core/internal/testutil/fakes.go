@@ -23,6 +23,8 @@ type FakeEngine struct {
 	FailCreate string // container name whose creation fails
 	Execs      []string
 	ExecErr    error
+	// Crash makes containers of these images exit right after start.
+	Crash map[string]bool
 }
 
 // FakeContainer is a container in the fake engine.
@@ -121,6 +123,9 @@ func (f *FakeEngine) StartContainer(_ context.Context, id string) error {
 		return engine.ErrNotFound
 	}
 	c.State = "running"
+	if f.Crash[c.Image] {
+		c.State = "exited"
+	}
 	return nil
 }
 
@@ -152,7 +157,7 @@ func (f *FakeEngine) ListContainers(_ context.Context, key, value string) ([]eng
 		if !ok || (value != "" && v != value) {
 			continue
 		}
-		out = append(out, engine.Container{ID: c.ID, Names: []string{"/" + c.Name}, Image: c.Image, State: c.State, Labels: c.Labels})
+		out = append(out, engine.Container{ID: c.ID, Names: []string{"/" + c.Name}, Image: c.Image, ImageID: "sha256:" + c.Image, State: c.State, Labels: c.Labels})
 	}
 	return out, nil
 }

@@ -101,6 +101,7 @@ func run(listen, dataDir, socket, adminURL string, dyndns time.Duration) error {
 		}
 		log.Printf("caddy ready, %d app(s) routed", len(m.Routes()))
 	}()
+	go m.RunScheduler(ctx, log.Printf)
 	if dyndns > 0 {
 		go m.RunDynDNS(ctx, dyndns, log.Printf)
 	}

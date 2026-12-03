@@ -120,3 +120,23 @@ func TestBackupAndDoctor(t *testing.T) {
 		t.Fatalf("doctor: %d %s", rec.Code, rec.Body)
 	}
 }
+
+func TestCatalogAndCredentials(t *testing.T) {
+	h, _ := newServer(t)
+	rec := do(h, "GET", "/api/catalog", "", false)
+	if !strings.Contains(rec.Body.String(), `"id":"media"`) || !strings.Contains(rec.Body.String(), "Nextcloud") {
+		t.Fatalf("catalog: %s", rec.Body)
+	}
+	do(h, "POST", "/api/apps", `{"template":"nextcloud","id":"cloud","host":"cloud.localhost"}`, true)
+	rec = do(h, "GET", "/api/apps/cloud/credentials", "", false)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"value":"admin"`) || rec.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("credentials: %d %s", rec.Code, rec.Body)
+	}
+	rec = do(h, "GET", "/api/apps", "", false)
+	if strings.Contains(rec.Body.String(), "admin_password") || !strings.Contains(rec.Body.String(), `"hasLogin":true`) {
+		t.Fatalf("apps: %s", rec.Body)
+	}
+	if rec := do(h, "PUT", "/api/settings", `{"backupHour":25}`, true); rec.Code != 400 {
+		t.Fatalf("bad hour: %d", rec.Code)
+	}
+}

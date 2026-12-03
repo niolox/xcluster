@@ -1,0 +1,170 @@
+<!doctype html>
+<html lang="de">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Metaflare</title>
+<style>
+  :root { --bg:#f7f7f5; --card:#fff; --ink:#1d1d1b; --quiet:#6b6b66; --line:#ddddd8; --accent:#2f6fde; --bad:#c43c2c; --ok:#2e8b57; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#161615; --card:#21211f; --ink:#ececea; --quiet:#a0a09a; --line:#3a3a37; --accent:#6c9bf0; --bad:#ef7a6b; --ok:#6cc495; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:15px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--ink); }
+  main { max-width: 860px; margin: 0 auto; padding: 24px 16px 64px; }
+  h1 { font-size: 22px; margin: 0 0 4px; } h2 { font-size: 17px; margin: 32px 0 12px; }
+  .muted { color: var(--quiet); }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:8px; padding:16px; margin-bottom:12px; }
+  .row { display:flex; gap:12px; flex-wrap:wrap; align-items:center; justify-content:space-between; }
+  label { display:block; font-size:13px; color:var(--quiet); margin:8px 0 4px; }
+  input, select { width:100%; padding:8px 10px; border:1px solid var(--line); border-radius:6px; background:var(--bg); color:var(--ink); font:inherit; }
+  input[type=checkbox] { width:auto; }
+  button { padding:8px 14px; border:1px solid var(--accent); border-radius:6px; background:var(--accent); color:#fff; font:inherit; cursor:pointer; }
+  button.secondary { background:transparent; color:var(--accent); }
+  button.danger { border-color:var(--bad); background:transparent; color:var(--bad); }
+  .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
+  .badge { font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); }
+  .badge.running, .badge.static { color:var(--ok); border-color:var(--ok); }
+  .badge.stopped, .badge.partial { color:var(--bad); border-color:var(--bad); }
+  #msg { white-space: pre-wrap; }
+  code { font-size: 13px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Metaflare</h1>
+  <p class="muted" id="health">Verbinde…</p>
+  <div id="msg" class="card" hidden></div>
+
+  <h2>Installierte Apps</h2>
+  <div id="apps"><p class="muted">Noch keine Apps.</p></div>
+
+  <h2>Neue App</h2>
+  <form id="install" class="card">
+    <div class="grid">
+      <div><label for="tpl">Vorlage</label><select id="tpl" name="template"></select></div>
+      <div><label for="id">Name (z. B. blog)</label><input id="id" name="id" required pattern="[a-z][a-z0-9-]*[a-z0-9]"></div>
+      <div><label for="host">Adresse (z. B. blog.example.de)</label><input id="host" name="host" required></div>
+    </div>
+    <label><input type="checkbox" name="wwwRedirect"> www.-Adresse auf die Hauptadresse umleiten</label>
+    <p><button>Installieren</button></p>
+  </form>
+
+  <h2>Einstellungen</h2>
+  <form id="settings" class="card">
+    <div class="grid">
+      <div><label for="email">E-Mail für Let's Encrypt</label><input id="email" name="email" type="email"></div>
+      <div><label for="httpPort">HTTP-Port</label><input id="httpPort" name="httpPort" type="number"></div>
+      <div><label for="httpsPort">HTTPS-Port</label><input id="httpsPort" name="httpsPort" type="number"></div>
+    </div>
+    <label><input type="checkbox" name="staging"> Test-Zertifikate (Let's Encrypt Staging)</label>
+    <label><input type="checkbox" name="localCerts"> Nur lokal testen (eigene Zertifikate)</label>
+    <label for="cf">Cloudflare-API-Token für DNS <span id="cfState" class="muted"></span></label>
+    <input id="cf" name="cloudflareToken" type="password" autocomplete="off" placeholder="leer lassen = unverändert">
+    <label for="tt">Cloudflare-Tunnel-Token (bei CGNAT) <span id="ttState" class="muted"></span></label>
+    <input id="tt" name="tunnelToken" type="password" autocomplete="off" placeholder="leer lassen = unverändert">
+    <p class="row"><button>Speichern</button><span><button type="button" class="secondary" id="doctor">Systemprüfung</button> <button type="button" class="secondary" id="dns">DNS jetzt aktualisieren</button></span></p>
+  </form>
+</main>
+<script>
+const H = { "Content-Type": "application/json", "X-Metaflare-Request": "1" };
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&":"&amp;", "<":"&lt;", ">":"&gt;", '"':"&quot;", "'":"&#39;" }[c]));
+
+async function call(method, path, body) {
+  const r = await fetch(path, { method, headers: H, body: body ? JSON.stringify(body) : undefined });
+  const data = r.status === 204 ? {} : await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(data.error || ("HTTP " + r.status));
+  return data;
+}
+function say(text, bad) {
+  const m = $("#msg"); m.hidden = !text; m.textContent = text || ""; m.style.borderColor = bad ? "var(--bad)" : "var(--line)";
+}
+
+async function refresh() {
+  const h = await call("GET", "/api/health").catch(() => null);
+  $("#health").textContent = !h ? "Kern nicht erreichbar." : h.engine ? "Kern läuft, Container-Engine erreichbar." : "Kern läuft, aber keine Container-Engine (Podman/Docker) erreichbar.";
+
+  const cat = await call("GET", "/api/catalog");
+  $("#tpl").innerHTML = cat.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("");
+
+  const apps = await call("GET", "/api/apps").catch(e => { say(e.message, true); return []; });
+  $("#apps").innerHTML = apps.length ? apps.map(a => `
+    <div class="card"><div class="row">
+      <div><strong>${esc(a.id)}</strong> <span class="muted">${esc(a.templateName)}</span><br>
+        <a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.url)}</a>
+        ${a.tunnelTarget ? `<br><span class="muted">Tunnel-Ziel in Cloudflare: <code>${esc(a.tunnelTarget)}</code></span>` : ""}</div>
+      <div class="row"><span class="badge ${esc(a.state)}">${esc(a.state)}</span>
+        <button class="secondary" data-backup="${esc(a.id)}">Backup</button>
+        <button class="danger" data-remove="${esc(a.id)}">Entfernen</button></div>
+    </div></div>`).join("") : '<p class="muted">Noch keine Apps.</p>';
+
+  const s = await call("GET", "/api/settings");
+  const f = $("#settings");
+  f.email.value = s.email; f.httpPort.value = s.httpPort; f.httpsPort.value = s.httpsPort;
+  f.staging.checked = s.staging; f.localCerts.checked = s.localCerts;
+  $("#cfState").textContent = s.hasCloudflareToken ? "(gesetzt)" : "";
+  $("#ttState").textContent = s.hasTunnelToken ? "(gesetzt)" : "";
+}
+
+$("#install").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target;
+  say("Installiere… das Herunterladen der Images kann einige Minuten dauern.");
+  try {
+    const r = await call("POST", "/api/apps", { template: f.template.value, id: f.id.value, host: f.host.value, wwwRedirect: f.wwwRedirect.checked });
+    say(r.warning ? "Installiert, aber: " + r.warning : "Installiert.", !!r.warning);
+    f.reset();
+  } catch (err) { say(err.message, true); }
+  refresh();
+});
+
+$("#apps").addEventListener("click", async e => {
+  const b = e.target.dataset.backup;
+  if (b) {
+    e.target.disabled = true;
+    say("Backup läuft…");
+    try { const r = await call("POST", "/api/apps/" + encodeURIComponent(b) + "/backup"); say("Backup gespeichert:\n" + r.files.join("\n")); }
+    catch (err) { say(err.message, true); }
+    e.target.disabled = false;
+    return;
+  }
+  const id = e.target.dataset.remove;
+  if (!id) return;
+  e.target.disabled = true;
+  try { await call("DELETE", "/api/apps/" + encodeURIComponent(id)); say("Entfernt. Die Daten liegen weiter im Datenordner."); }
+  catch (err) { say(err.message, true); }
+  refresh();
+});
+
+$("#settings").addEventListener("submit", async e => {
+  e.preventDefault();
+  const f = e.target;
+  try {
+    await call("PUT", "/api/settings", {
+      email: f.email.value, httpPort: Number(f.httpPort.value), httpsPort: Number(f.httpsPort.value),
+      staging: f.staging.checked, localCerts: f.localCerts.checked,
+      cloudflareToken: f.cloudflareToken.value, tunnelToken: f.tunnelToken.value,
+    });
+    f.cloudflareToken.value = ""; f.tunnelToken.value = "";
+    say("Gespeichert.");
+  } catch (err) { say(err.message, true); }
+  refresh();
+});
+
+$("#dns").addEventListener("click", async () => {
+  try { const r = await call("POST", "/api/dns/sync"); say((r.report || []).join("\n") + (r.error ? "\nFehler: " + r.error : ""), !!r.error); }
+  catch (err) { say(err.message, true); }
+});
+
+$("#doctor").addEventListener("click", async () => {
+  say("Prüfe…");
+  try {
+    const r = await call("GET", "/api/doctor");
+    const mark = { ok: "OK    ", warn: "Hinweis", fail: "Fehler" };
+    say(r.map(c => `${mark[c.status] || c.status}  ${c.name}: ${c.detail}`).join("\n"), r.some(c => c.status === "fail"));
+  } catch (err) { say(err.message, true); }
+});
+
+refresh();
+</script>
+</body>
+</html>

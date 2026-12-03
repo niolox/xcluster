@@ -1,4 +1,4 @@
-# Erreichbarkeit hinter CGNAT (Modus `tunnel`)
+# Erreichbarkeit hinter CGNAT (Cloudflare Tunnel)
 
 ## Bin ich hinter CGNAT?
 
@@ -8,7 +8,7 @@ und Portweiterleitung funktioniert nicht.
 
 So prüfst du es:
 
-1. `metaflare dns` zeigt deine öffentliche IPv4.
+1. `metaflared doctor` zeigt deine öffentliche IPv4 (und warnt, wenn sie im CGNAT-Bereich liegt).
 2. Im Router die **WAN-/Internet-IP** ansehen (FRITZ!Box: *Übersicht* oder *Internet > Online-Monitor*).
 3. Sind beide **verschieden**, oder beginnt die Router-IP mit `100.64.` bis `100.127.`,
    oder steht dort "DS-Lite": du bist hinter CGNAT.
@@ -17,7 +17,7 @@ So prüfst du es:
 
 `cloudflared` baut von deinem Rechner eine **ausgehende** Verbindung zu
 Cloudflare auf. Besucher gehen zu Cloudflare, Cloudflare reicht die Anfrage
-durch den Tunnel an WordPress weiter. Es muss kein Port geöffnet werden,
+durch den Tunnel an deine App weiter. Es muss kein Port geöffnet werden,
 HTTPS übernimmt Cloudflare.
 
 **Voraussetzung:** Die Domain muss bei Cloudflare verwaltet werden
@@ -29,21 +29,22 @@ Schritte (Stand Ende 2026, Menünamen können sich ändern):
 2. **Create a tunnel** > Typ **Cloudflared** > Namen vergeben.
 3. Bei der Installationsanleitung "Docker" wählen und das **Token** aus dem
    angezeigten Befehl kopieren (die lange Zeichenkette nach `--token`).
-4. Seite anlegen und starten:
-   ```bash
-   metaflare init --domain blog.example.de --mode tunnel --tunnel-token <TOKEN>
-   metaflare up
-   ```
-5. Im Tunnel unter **Public Hostname** hinzufügen:
+4. In der Metaflare-Oberfläche unter Einstellungen das **Tunnel-Token** eintragen und
+   speichern. Der Kern startet den Container `mf-cloudflared`.
+5. Die App wie gewohnt installieren. In der App-Liste steht danach das
+   **Tunnel-Ziel**, z. B. `http://mf-blog-wordpress:80`.
+6. Im Tunnel unter **Public Hostname** hinzufügen:
    - Subdomain/Domain: `blog.example.de`
-   - Service: `HTTP`, URL: `wordpress:80`
+   - Service: Typ und URL aus dem Tunnel-Ziel (bei statischen Seiten zusätzlich
+     unter *TLS* „No TLS Verify“ einschalten)
 
    Cloudflare legt dabei den DNS-Eintrag automatisch an.
-6. `https://blog.example.de` öffnen.
+7. `https://blog.example.de` öffnen.
 
-Das Token ist ein Geheimnis. Es steht nur in der `.env` der Seite (Rechte 600).
+Das Token ist ein Geheimnis. Es steht nur in der Zustandsdatei des Kerns (Rechte 600)
+und wird von der Oberfläche nie wieder angezeigt.
 
-## Alternativen (nicht im MVP eingebaut)
+## Alternativen (noch nicht eingebaut)
 
 - **IPv6 direkt:** Bei DS-Lite hat der Rechner oft eine öffentliche IPv6. Ein
   AAAA-Eintrag plus Freigabe im Router reicht, aber Besucher ohne IPv6 erreichen

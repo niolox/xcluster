@@ -1,0 +1,267 @@
+package manager
+
+import (
+	"archive/tar"
+	"compress/gzip"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"net"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/niolox/xcluster/core/internal/dns"
+)
+
+// BackupResult lists the files one backup wrote.
+type BackupResult struct {
+	Dir   string   `json:"dir"`
+	Files []string `json:"files"`
+}
+
+// Backup saves an app into <data>/backups/<id>/<timestamp>/. Container apps
+// run the template's backup steps (database dump, tar of the files) inside
+// their containers; static sites are archived directly. Files are 0600
+// because dumps contain password hashes and private content.
+func (m *Manager) Backup(ctx context.Context, id string) (BackupResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := m.Store.Get()
+	i := st.FindApp(id)
+	if i < 0 {
+		return BackupResult{}, invalid("no app named %q", id)
+	}
+	app := st.Apps[i]
+	t, ok := m.Catalog.Get(app.Template)
+	if !ok {
+		return BackupResult{}, fmt.Errorf("template %s of app %s is gone", app.Template, id)
+	}
+	dir := filepath.Join(m.DataDir, "backups", id, time.Now().Format("20060102-150405"))
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return BackupResult{}, err
+	}
+	res := BackupResult{Dir: dir}
+	fail := func(err error) (BackupResult, error) {
+		os.RemoveAll(dir)
+		return BackupResult{}, err
+	}
+
+	if t.Static {
+		path := filepath.Join(dir, "site.tar.gz")
+		if err := writeFile(path, func(w io.Writer) error { return tarGz(w, filepath.Join(m.sitesDir(), id)) }); err != nil {
+			return fail(err)
+		}
+		res.Files = append(res.Files, path)
+		return res, nil
+	}
+	if len(t.Backup) == 0 {
+		return fail(invalid("template %s has no backup steps", t.ID))
+	}
+	for _, step := range t.Backup {
+		path := filepath.Join(dir, step.File)
+		err := writeFile(path, func(w io.Writer) error {
+			return m.Engine.Exec(ctx, containerName(id, step.Service), step.Cmd, w)
+		})
+		if err != nil {
+			return fail(fmt.Errorf("backup of %s/%s failed (is the app running?): %w", id, step.Service, err))
+		}
+		res.Files = append(res.Files, path)
+	}
+	return res, nil
+}
+
+func writeFile(path string, fill func(io.Writer) error) error {
+	f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		return err
+	}
+	if err := fill(f); err != nil {
+		f.Close()
+		return err
+	}
+	return f.Close()
+}
+
+func tarGz(w io.Writer, root string) error {
+	gz := gzip.NewWriter(w)
+	tw := tar.NewWriter(gz)
+	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		if err != nil || rel == "." {
+			return err
+		}
+		info, err := d.Info()
+		if err != nil {
+			return err
+		}
+		if !info.Mode().IsRegular() && !info.IsDir() {
+			return nil // skip symlinks, sockets
+		}
+		hdr, err := tar.FileInfoHeader(info, "")
+		if err != nil {
+			return err
+		}
+		hdr.Name = filepath.ToSlash(rel)
+		if err := tw.WriteHeader(hdr); err != nil {
+			return err
+		}
+		if info.IsDir() {
+			return nil
+		}
+		f, err := os.Open(path)
+		if err != nil {
+			return err
+		}
+		defer f.Close()
+		_, err = io.Copy(tw, f)
+		return err
+	})
+	if err != nil {
+		return err
+	}
+	if err := tw.Close(); err != nil {
+		return err
+	}
+	return gz.Close()
+}
+
+// Check is one line of the system check.
+type Check struct {
+	Name   string `json:"name"`
+	Status string `json:"status"` // ok, warn, fail
+	Detail string `json:"detail"`
+}
+
+// Resolver looks up host names; tests replace it.
+type Resolver interface {
+	LookupHost(ctx context.Context, host string) ([]string, error)
+}
+
+// Doctor checks what a working setup needs: the container engine, the data
+// folder, Caddy and its ports, the public IP (CGNAT) and each app's DNS.
+func (m *Manager) Doctor(ctx context.Context) []Check {
+	var out []Check
+	add := func(name, status, detail string) { out = append(out, Check{name, status, detail}) }
+	st := m.Store.Get()
+	s := st.Settings.WithDefaults()
+
+	engineOK := m.Engine.Ping(ctx) == nil
+	if !engineOK {
+		add("Container-Engine", "fail", "Weder Podman noch Docker erreichbar. Installieren und starten, z. B. `systemctl --user enable --now podman.socket`.")
+	} else {
+		detail := "erreichbar"
+		if v, ok := m.Engine.(interface {
+			Version(context.Context) (string, error)
+		}); ok {
+			if ver, err := v.Version(ctx); err == nil {
+				detail = ver
+			}
+		}
+		add("Container-Engine", "ok", detail)
+	}
+
+	probe := filepath.Join(m.DataDir, ".write-test")
+	if err := os.WriteFile(probe, nil, 0o600); err != nil {
+		add("Datenordner", "fail", m.DataDir+" ist nicht beschreibbar: "+err.Error())
+	} else {
+		os.Remove(probe)
+		add("Datenordner", "ok", m.DataDir)
+	}
+
+	caddyRunning := false
+	if engineOK {
+		if cs, err := m.Engine.ListContainers(ctx, LabelRole, "proxy"); err == nil {
+			for _, c := range cs {
+				caddyRunning = caddyRunning || c.State == "running"
+			}
+		}
+	}
+	if caddyRunning {
+		add("Caddy", "ok", fmt.Sprintf("läuft auf den Ports %d und %d", s.HTTPPort, s.HTTPSPort))
+	} else {
+		add("Caddy", "warn", "läuft nicht; der Kern startet ihn automatisch, sobald die Engine erreichbar ist")
+		for _, p := range []int{s.HTTPPort, s.HTTPSPort} {
+			if l, err := net.Listen("tcp", fmt.Sprintf(":%d", p)); err != nil {
+				hint := "Port ist belegt (anderer Webserver?) oder erfordert Rechte."
+				if p < 1024 {
+					hint += " Rootless Podman: `sysctl net.ipv4.ip_unprivileged_port_start=80` oder andere Ports wählen."
+				}
+				add(fmt.Sprintf("Port %d", p), "fail", hint)
+			} else {
+				l.Close()
+				add(fmt.Sprintf("Port %d", p), "ok", "frei")
+			}
+		}
+	}
+
+	var v4, v6 string
+	if m.IPs != nil {
+		var err error
+		v4, v6, err = m.IPs.PublicIPs(ctx)
+		switch {
+		case err != nil:
+			add("Öffentliche IP", "warn", "nicht ermittelbar: "+err.Error())
+		case dns.IsCGNAT(v4):
+			add("Öffentliche IP", "fail", v4+" liegt im CGNAT-Bereich: Portfreigaben funktionieren nicht. Nutze den Cloudflare-Tunnel.")
+		default:
+			add("Öffentliche IP", "ok", strings.TrimSpace(v4+" "+v6))
+			add("Router", "warn", "Prüfe, ob die WAN-IP im Router "+v4+" ist. Weicht sie ab (z. B. 100.64.x.x), bist du hinter CGNAT. Ports 80/443 müssen auf dieses Gerät weitergeleitet sein.")
+		}
+	}
+
+	if st.Settings.TunnelToken != "" {
+		add("Erreichbarkeit", "ok", "Tunnel-Modus: Hostnamen werden in Cloudflare dem Tunnel zugeordnet")
+		return out
+	}
+	res := m.Resolver
+	if res == nil {
+		res = net.DefaultResolver
+	}
+	for _, a := range st.Apps {
+		if strings.HasSuffix(a.Host, "localhost") {
+			continue
+		}
+		addrs, err := res.LookupHost(ctx, a.Host)
+		name := "DNS " + a.Host
+		var dnsErr *net.DNSError
+		switch {
+		case errors.As(err, &dnsErr) && dnsErr.IsNotFound, err == nil && len(addrs) == 0:
+			add(name, "fail", "kein DNS-Eintrag. A-Eintrag auf "+orUnknown(v4)+" setzen oder Cloudflare-Token eintragen.")
+		case err != nil:
+			add(name, "warn", err.Error())
+		case contains(addrs, v4) || (v6 != "" && contains(addrs, v6)):
+			add(name, "ok", "zeigt auf dieses Gerät ("+strings.Join(addrs, ", ")+")")
+		case v4 == "" && v6 == "":
+			add(name, "warn", "zeigt auf "+strings.Join(addrs, ", ")+"; öffentliche IP unbekannt")
+		default:
+			add(name, "fail", "zeigt auf "+strings.Join(addrs, ", ")+", dieses Gerät ist aber "+orUnknown(strings.TrimSpace(v4+" "+v6)))
+		}
+	}
+	return out
+}
+
+func contains(list []string, s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, x := range list {
+		if net.ParseIP(x).Equal(net.ParseIP(s)) {
+			return true
+		}
+	}
+	return false
+}
+
+func orUnknown(s string) string {
+	if s == "" {
+		return "deine öffentliche IP"
+	}
+	return s
+}

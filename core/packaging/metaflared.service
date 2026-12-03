@@ -1,0 +1,15 @@
+# systemd user unit for the Metaflare core (rootless Podman or Docker).
+# Install: cp metaflared.service ~/.config/systemd/user/ && systemctl --user enable --now metaflared
+# Keep it running after logout: loginctl enable-linger $USER
+[Unit]
+Description=Metaflare core (self-hosting manager)
+After=network-online.target podman.socket
+Wants=network-online.target
+
+[Service]
+ExecStart=%h/.local/bin/metaflared -data %h/metaflare-core
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

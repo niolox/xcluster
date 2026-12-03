@@ -87,8 +87,12 @@ type Manager struct {
 	NewDNS func(token string) DNSProvider
 	// Resolver for the DNS checks of Doctor (default: the system resolver).
 	Resolver Resolver
+	// FindRouter looks up the home router (default in main: FindUPnP).
+	// nil means no router lookup.
+	FindRouter func(ctx context.Context) (Router, error)
 
-	mu sync.Mutex
+	mu  sync.Mutex
+	fwd forwardState
 }
 
 var (
@@ -568,11 +572,22 @@ func (m *Manager) UpdateSettings(ctx context.Context, s store.Settings) error {
 	if s.BackupKeep < 0 || s.BackupKeep > 365 {
 		return invalid("keep between 1 and 365 backups")
 	}
+	old := m.Store.Get().Settings
 	if err := m.Store.Update(func(st *store.State) error {
 		st.Settings = s
 		return nil
 	}); err != nil {
 		return err
+	}
+	// Router errors are reported by Reachability/Doctor, not here: saving
+	// settings must not fail because UPnP is off in the router.
+	forward := s.UPnPForward && s.TunnelToken == ""
+	wasForward := old.UPnPForward && old.TunnelToken == ""
+	switch {
+	case forward:
+		_ = m.ForwardPorts(ctx)
+	case wasForward:
+		_ = m.RemoveForwards(ctx)
 	}
 	return m.EnsureInfra(ctx)
 }

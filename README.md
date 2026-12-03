@@ -4,9 +4,10 @@ Ziel des Projekts: Windows-, Linux- und Android-Geräte mit wenigen Klicks zu
 Self-Hosting-Servern machen (Medienserver, Webserver, Nextcloud, Immich,
 WordPress), erreichbar über eine eigene Domain per HTTPS.
 
-Aktueller Stand: **Phase 1 für Linux.** Der Kern `metaflared` installiert
-WordPress-Blogs und statische Websites, auch mehrere auf einem Gerät, jeweils
-unter ihrer eigenen Adresse mit automatischem HTTPS.
+Aktueller Stand: **Phase 2 für Linux.** Der Kern `metaflared` installiert
+WordPress, Nextcloud, Immich, Jellyfin und statische Websites, auch mehrere auf
+einem Gerät, jeweils unter ihrer eigenen Adresse mit automatischem HTTPS. Dazu
+kommen tägliche Backups und Updates mit automatischem Zurückrollen.
 
 ## Wie es funktioniert
 
@@ -55,6 +56,7 @@ Nur lokal ausprobieren: „Nur lokal testen“ anhaken und Adressen wie `blog.lo
 | `metaflared status` | Apps und ihr Zustand |
 | `metaflared doctor` | Engine, Ports, öffentliche IP, DNS prüfen |
 | `metaflared backup <name>` | Datenbank-Dump und Dateien einer App sichern |
+| `metaflared update <name>` | Sichern, neue Version holen, bei Fehler zurückrollen |
 
 Dauerbetrieb als systemd-Benutzerdienst: [`core/packaging/metaflared.service`](core/packaging/metaflared.service).
 Details, API und Aufbau: [`core/README.md`](core/README.md). Annahmen: [`docs/ANNAHMEN.md`](docs/ANNAHMEN.md).
@@ -62,5 +64,5 @@ Details, API und Aufbau: [`core/README.md`](core/README.md). Annahmen: [`docs/AN
 ## Wie es weitergeht
 
 Laut [Architekturplan](https://claude.ai/artifact/EaeujaPG2J5vEpuX4NG4mw):
-Phase 2 bringt Nextcloud, Immich und Jellyfin sowie automatische Backups und Updates,
-Phase 3 Windows (über WSL2), Phase 4 eine Android-Lite-Variante.
+Phase 3 bringt Windows (über WSL2) und die Tunnel-Erkennung, Phase 4 eine
+Android-Lite-Variante.

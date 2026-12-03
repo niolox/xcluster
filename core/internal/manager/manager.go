@@ -113,6 +113,47 @@ type InstallRequest struct {
 	ID          string `json:"id"`
 	Host        string `json:"host"`
 	WWWRedirect bool   `json:"wwwRedirect,omitempty"`
+	// Params are the template's install-time values (e.g. the media folder).
+	Params map[string]string `json:"params,omitempty"`
+}
+
+// checkParams validates the user's values against the template.
+func checkParams(t *catalog.Template, in map[string]string) (map[string]string, error) {
+	out := map[string]string{}
+	known := map[string]bool{}
+	for _, p := range t.Params {
+		known[p.ID] = true
+		v := strings.TrimSpace(in[p.ID])
+		if v == "" {
+			if p.Required {
+				return nil, invalid("%s is required", p.Label)
+			}
+			out[p.ID] = ""
+			continue
+		}
+		switch p.Type {
+		case "path":
+			if !filepath.IsAbs(v) || strings.ContainsAny(v, ":,\n") {
+				return nil, invalid("%s: %q must be an absolute folder path without ':'", p.Label, v)
+			}
+			v = filepath.Clean(v)
+			fi, err := os.Stat(v)
+			if err != nil || !fi.IsDir() {
+				return nil, invalid("%s: folder %s does not exist", p.Label, v)
+			}
+		case "text":
+			if len(v) > 200 || strings.ContainsAny(v, "\n\r") {
+				return nil, invalid("%s: value too long or contains line breaks", p.Label)
+			}
+		}
+		out[p.ID] = v
+	}
+	for k := range in {
+		if !known[k] {
+			return nil, invalid("unknown parameter %q", k)
+		}
+	}
+	return out, nil
 }
 
 // ErrInvalid marks errors caused by bad input.
@@ -149,11 +190,15 @@ func (m *Manager) Install(ctx context.Context, req InstallRequest) (store.App, e
 		}
 	}
 
+	params, err := checkParams(t, req.Params)
+	if err != nil {
+		return store.App{}, err
+	}
 	secrets, err := catalog.GenerateSecrets(t, nil)
 	if err != nil {
 		return store.App{}, err
 	}
-	app := store.App{ID: req.ID, Template: t.ID, Host: req.Host, WWWRedirect: req.WWWRedirect, Secrets: secrets, CreatedAt: time.Now().UTC()}
+	app := store.App{ID: req.ID, Template: t.ID, Host: req.Host, WWWRedirect: req.WWWRedirect, Secrets: secrets, Params: params, CreatedAt: time.Now().UTC()}
 
 	if t.Static {
 		if err := m.prepareStatic(app); err != nil {
@@ -190,19 +235,34 @@ func (m *Manager) prepareStatic(app store.App) error {
 	return nil
 }
 
-func (m *Manager) startApp(ctx context.Context, t *catalog.Template, app store.App) error {
-	services, err := catalog.Render(t, catalog.Vars{AppID: app.ID, Host: app.Host, Secrets: app.Secrets})
-	if err != nil {
-		return err
+func vars(app store.App) catalog.Vars {
+	params := app.Params
+	if params == nil {
+		params = map[string]string{}
 	}
-	net := appNetwork(app.ID)
-	if err := m.Engine.EnsureNetwork(ctx, net, map[string]string{LabelApp: app.ID}); err != nil {
+	return catalog.Vars{AppID: app.ID, Host: app.Host, Secrets: app.Secrets, Params: params}
+}
+
+// startApp pulls the images, then creates and starts the app's containers.
+func (m *Manager) startApp(ctx context.Context, t *catalog.Template, app store.App) error {
+	services, err := catalog.Render(t, vars(app))
+	if err != nil {
 		return err
 	}
 	for _, s := range services {
 		if err := m.Engine.PullImage(ctx, s.Image); err != nil {
 			return err
 		}
+	}
+	return m.createServices(ctx, app, services, nil)
+}
+
+// createServices creates and starts one container per service, in template
+// order. images overrides the image per service name (used for rollback).
+func (m *Manager) createServices(ctx context.Context, app store.App, services []catalog.Service, images map[string]string) error {
+	net := appNetwork(app.ID)
+	if err := m.Engine.EnsureNetwork(ctx, net, map[string]string{LabelApp: app.ID}); err != nil {
+		return err
 	}
 	for _, s := range services {
 		var binds []string
@@ -214,15 +274,28 @@ func (m *Manager) startApp(ctx context.Context, t *catalog.Template, app store.A
 			}
 			binds = append(binds, host+":"+target)
 		}
+		for _, mnt := range s.Mounts {
+			// An optional parameter left empty renders as ":/target"; skip it.
+			if strings.HasPrefix(mnt, ":") {
+				continue
+			}
+			binds = append(binds, mnt)
+		}
+		image := s.Image
+		if img := images[s.Name]; img != "" {
+			image = img
+		}
 		id, err := m.Engine.CreateContainer(ctx, engine.ContainerSpec{
-			Name:    containerName(app.ID, s.Name),
-			Image:   s.Image,
-			Cmd:     s.Cmd,
-			Env:     s.Env,
-			Labels:  map[string]string{LabelApp: app.ID, LabelService: s.Name},
-			Binds:   binds,
-			Network: net,
-			Aliases: []string{s.Name},
+			Name:       containerName(app.ID, s.Name),
+			Image:      image,
+			Cmd:        s.Cmd,
+			Entrypoint: s.Entrypoint,
+			ShmSize:    int64(s.ShmSizeMB) << 20,
+			Env:        s.Env,
+			Labels:     map[string]string{LabelApp: app.ID, LabelService: s.Name},
+			Binds:      binds,
+			Network:    net,
+			Aliases:    []string{s.Name},
 		})
 		if err != nil {
 			return err
@@ -489,6 +562,12 @@ func (m *Manager) UpdateSettings(ctx context.Context, s store.Settings) error {
 			return invalid("port %d out of range", p)
 		}
 	}
+	if s.BackupHour < 0 || s.BackupHour > 23 {
+		return invalid("backup hour must be 0-23")
+	}
+	if s.BackupKeep < 0 || s.BackupKeep > 365 {
+		return invalid("keep between 1 and 365 backups")
+	}
 	if err := m.Store.Update(func(st *store.State) error {
 		st.Settings = s
 		return nil
@@ -502,6 +581,8 @@ func (m *Manager) UpdateSettings(ctx context.Context, s store.Settings) error {
 type AppStatus struct {
 	store.App
 	TemplateName string            `json:"templateName"`
+	Notes        string            `json:"notes,omitempty"`
+	HasLogin     bool              `json:"hasLogin,omitempty"`
 	URL          string            `json:"url"`
 	TunnelTarget string            `json:"tunnelTarget,omitempty"`
 	Containers   map[string]string `json:"containers"` // service → state
@@ -541,6 +622,8 @@ func (m *Manager) Status(ctx context.Context) ([]AppStatus, error) {
 		t, ok := m.Catalog.Get(a.Template)
 		if ok {
 			as.TemplateName = t.Name
+			as.Notes = t.Notes
+			as.HasLogin = len(t.Credentials) > 0
 		}
 		switch {
 		case ok && t.Static:

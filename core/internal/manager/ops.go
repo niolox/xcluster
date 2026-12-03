@@ -11,10 +11,13 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
+	"github.com/niolox/xcluster/core/internal/catalog"
 	"github.com/niolox/xcluster/core/internal/dns"
+	"github.com/niolox/xcluster/core/internal/store"
 )
 
 // BackupResult lists the files one backup wrote.
@@ -30,6 +33,23 @@ type BackupResult struct {
 func (m *Manager) Backup(ctx context.Context, id string) (BackupResult, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.backupLocked(ctx, id)
+}
+
+func (m *Manager) backupLocked(ctx context.Context, id string) (res BackupResult, err error) {
+	defer func() {
+		if err != nil {
+			return
+		}
+		now := time.Now().UTC()
+		_ = m.Store.Update(func(s *store.State) error {
+			if i := s.FindApp(id); i >= 0 {
+				s.Apps[i].LastBackup = now
+			}
+			return nil
+		})
+		m.pruneBackups(id, m.Store.Get().Settings.WithDefaults().BackupKeep)
+	}()
 	st := m.Store.Get()
 	i := st.FindApp(id)
 	if i < 0 {
@@ -40,11 +60,11 @@ func (m *Manager) Backup(ctx context.Context, id string) (BackupResult, error) {
 	if !ok {
 		return BackupResult{}, fmt.Errorf("template %s of app %s is gone", app.Template, id)
 	}
-	dir := filepath.Join(m.DataDir, "backups", id, time.Now().Format("20060102-150405"))
+	dir := filepath.Join(m.DataDir, "backups", id, time.Now().Format("20060102-150405.000"))
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return BackupResult{}, err
 	}
-	res := BackupResult{Dir: dir}
+	res = BackupResult{Dir: dir}
 	fail := func(err error) (BackupResult, error) {
 		os.RemoveAll(dir)
 		return BackupResult{}, err
@@ -72,6 +92,187 @@ func (m *Manager) Backup(ctx context.Context, id string) (BackupResult, error) {
 		res.Files = append(res.Files, path)
 	}
 	return res, nil
+}
+
+// pruneBackups keeps the newest keep backup folders of an app. Folder names
+// are timestamps, so lexical order is chronological.
+func (m *Manager) pruneBackups(id string, keep int) {
+	root := filepath.Join(m.DataDir, "backups", id)
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	var dirs []string
+	for _, e := range entries {
+		if e.IsDir() {
+			dirs = append(dirs, e.Name())
+		}
+	}
+	sort.Strings(dirs)
+	for len(dirs) > keep {
+		os.RemoveAll(filepath.Join(root, dirs[0]))
+		dirs = dirs[1:]
+	}
+}
+
+// Credentials returns the logins of an app (e.g. the Nextcloud admin).
+func (m *Manager) Credentials(id string) ([]catalog.Credential, error) {
+	st := m.Store.Get()
+	i := st.FindApp(id)
+	if i < 0 {
+		return nil, invalid("no app named %q", id)
+	}
+	t, ok := m.Catalog.Get(st.Apps[i].Template)
+	if !ok {
+		return nil, fmt.Errorf("template %s is gone", st.Apps[i].Template)
+	}
+	return catalog.RenderCredentials(t, vars(st.Apps[i]))
+}
+
+// UpdateResult reports what Update did.
+type UpdateResult struct {
+	Backup     *BackupResult `json:"backup,omitempty"`
+	RolledBack bool          `json:"rolledBack"`
+	Message    string        `json:"message"`
+}
+
+// HealthWait is how long Update waits before checking that every container
+// still runs. Tests shorten it.
+var HealthWait = 20 * time.Second
+
+// Update backs the app up, pulls the template's images and recreates the
+// containers. If a container is not running after HealthWait, the old images
+// are restored (data folders are untouched either way; a database that was
+// already migrated by the new version is restored from the backup by hand).
+func (m *Manager) Update(ctx context.Context, id string) (UpdateResult, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	st := m.Store.Get()
+	i := st.FindApp(id)
+	if i < 0 {
+		return UpdateResult{}, invalid("no app named %q", id)
+	}
+	app := st.Apps[i]
+	t, ok := m.Catalog.Get(app.Template)
+	if !ok {
+		return UpdateResult{}, fmt.Errorf("template %s is gone", app.Template)
+	}
+	if t.Static {
+		return UpdateResult{Message: "Statische Seiten haben nichts zu aktualisieren."}, nil
+	}
+	var res UpdateResult
+	if len(t.Backup) > 0 {
+		b, err := m.backupLocked(ctx, id)
+		if err != nil {
+			return UpdateResult{}, fmt.Errorf("update cancelled, backup failed: %w", err)
+		}
+		res.Backup = &b
+	}
+	services, err := catalog.Render(t, vars(app))
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	for _, s := range services {
+		if err := m.Engine.PullImage(ctx, s.Image); err != nil {
+			return UpdateResult{}, err
+		}
+	}
+	old, err := m.Engine.ListContainers(ctx, LabelApp, id)
+	if err != nil {
+		return UpdateResult{}, err
+	}
+	oldImages := map[string]string{}
+	for _, c := range old {
+		oldImages[c.Labels[LabelService]] = c.ImageID
+		if err := m.Engine.RemoveContainer(ctx, c.ID); err != nil {
+			return UpdateResult{}, err
+		}
+	}
+	err = m.createServices(ctx, app, services, nil)
+	if err == nil {
+		err = m.waitHealthy(ctx, id, len(services))
+	}
+	if err == nil {
+		now := time.Now().UTC()
+		_ = m.Store.Update(func(s *store.State) error {
+			if i := s.FindApp(id); i >= 0 {
+				s.Apps[i].UpdatedAt = now
+			}
+			return nil
+		})
+		res.Message = "Aktualisiert."
+		return res, nil
+	}
+	// Roll back to the images that ran before.
+	cs, _ := m.Engine.ListContainers(ctx, LabelApp, id)
+	for _, c := range cs {
+		_ = m.Engine.RemoveContainer(ctx, c.ID)
+	}
+	if rbErr := m.createServices(ctx, app, services, oldImages); rbErr != nil {
+		return res, fmt.Errorf("update failed (%v) and rollback failed: %w", err, rbErr)
+	}
+	res.RolledBack = true
+	res.Message = "Update fehlgeschlagen, alte Version wiederhergestellt: " + err.Error()
+	return res, nil
+}
+
+func (m *Manager) waitHealthy(ctx context.Context, id string, want int) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(HealthWait):
+	}
+	cs, err := m.Engine.ListContainers(ctx, LabelApp, id)
+	if err != nil {
+		return err
+	}
+	running := 0
+	var down []string
+	for _, c := range cs {
+		if c.State == "running" {
+			running++
+		} else {
+			down = append(down, c.Labels[LabelService]+" ("+c.State+")")
+		}
+	}
+	if running < want {
+		return fmt.Errorf("not running after %s: %s", HealthWait, strings.Join(down, ", "))
+	}
+	return nil
+}
+
+// RunScheduler backs up every app once a day at the configured hour when
+// AutoBackup is on. It checks every few minutes, so a device that was off at
+// that hour catches up when it comes back.
+func (m *Manager) RunScheduler(ctx context.Context, logf func(string, ...any)) {
+	t := time.NewTicker(5 * time.Minute)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case now := <-t.C:
+			m.runDueBackups(ctx, now, logf)
+		}
+	}
+}
+
+func (m *Manager) runDueBackups(ctx context.Context, now time.Time, logf func(string, ...any)) {
+	st := m.Store.Get()
+	s := st.Settings.WithDefaults()
+	if !s.AutoBackup || now.Hour() < s.BackupHour {
+		return
+	}
+	for _, a := range st.Apps {
+		if now.Sub(a.LastBackup) < 20*time.Hour {
+			continue
+		}
+		if res, err := m.Backup(ctx, a.ID); err != nil {
+			logf("backup %s: %v", a.ID, err)
+		} else {
+			logf("backup %s: %s", a.ID, res.Dir)
+		}
+	}
 }
 
 func writeFile(path string, fill func(io.Writer) error) error {

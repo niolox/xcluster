@@ -1,0 +1,32 @@
+{
+  "id": "jellyfin",
+  "name": "Jellyfin",
+  "description": "Medienserver für Filme, Serien und Musik aus einem Ordner auf diesem Gerät.",
+  "minRamMB": 1536,
+  "entry": {"service": "jellyfin", "port": 8096},
+  "params": [
+    {
+      "id": "media",
+      "label": "Medienordner",
+      "help": "Ordner auf diesem Gerät mit Filmen, Serien oder Musik, z. B. /home/du/Videos. Jellyfin liest ihn nur.",
+      "type": "path",
+      "required": true
+    }
+  ],
+  "services": [
+    {
+      "name": "jellyfin",
+      "image": "jellyfin/jellyfin:10.11",
+      "data": ["config:/config", "cache:/cache"],
+      "mounts": ["{{.Params.media}}:/media:ro"]
+    }
+  ],
+  "backup": [
+    {
+      "service": "jellyfin",
+      "file": "config.tar.gz",
+      "cmd": ["tar", "czf", "-", "-C", "/config", "."]
+    }
+  ],
+  "notes": "Beim ersten Aufruf führt ein Assistent durch die Einrichtung. Der Medienordner liegt in Jellyfin unter /media. Die Medien selbst sind nicht im Backup, nur die Einstellungen."
+}

@@ -44,6 +44,8 @@
       <div><label for="id">Name (z. B. blog)</label><input id="id" name="id" required pattern="[a-z][a-z0-9-]*[a-z0-9]"></div>
       <div><label for="host">Adresse (z. B. blog.example.de)</label><input id="host" name="host" required></div>
     </div>
+    <p id="tplInfo" class="muted"></p>
+    <div id="params" class="grid"></div>
     <label><input type="checkbox" name="wwwRedirect"> www.-Adresse auf die Hauptadresse umleiten</label>
     <p><button>Installieren</button></p>
   </form>
@@ -61,6 +63,11 @@
     <input id="cf" name="cloudflareToken" type="password" autocomplete="off" placeholder="leer lassen = unverändert">
     <label for="tt">Cloudflare-Tunnel-Token (bei CGNAT) <span id="ttState" class="muted"></span></label>
     <input id="tt" name="tunnelToken" type="password" autocomplete="off" placeholder="leer lassen = unverändert">
+    <label><input type="checkbox" name="autoBackup"> Täglich automatisch sichern</label>
+    <div class="grid">
+      <div><label for="backupHour">Uhrzeit (Stunde, 0–23)</label><input id="backupHour" name="backupHour" type="number" min="0" max="23"></div>
+      <div><label for="backupKeep">Backups pro App behalten</label><input id="backupKeep" name="backupKeep" type="number" min="1" max="365"></div>
+    </div>
     <p class="row"><button>Speichern</button><span><button type="button" class="secondary" id="doctor">Systemprüfung</button> <button type="button" class="secondary" id="dns">DNS jetzt aktualisieren</button></span></p>
   </form>
 </main>
@@ -83,16 +90,22 @@ async function refresh() {
   const h = await call("GET", "/api/health").catch(() => null);
   $("#health").textContent = !h ? "Kern nicht erreichbar." : h.engine ? "Kern läuft, Container-Engine erreichbar." : "Kern läuft, aber keine Container-Engine (Podman/Docker) erreichbar.";
 
-  const cat = await call("GET", "/api/catalog");
-  $("#tpl").innerHTML = cat.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("");
+  if (!catalog.length) {
+    catalog = await call("GET", "/api/catalog");
+    $("#tpl").innerHTML = catalog.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join("");
+    showTemplate();
+  }
 
   const apps = await call("GET", "/api/apps").catch(e => { say(e.message, true); return []; });
   $("#apps").innerHTML = apps.length ? apps.map(a => `
     <div class="card"><div class="row">
       <div><strong>${esc(a.id)}</strong> <span class="muted">${esc(a.templateName)}</span><br>
         <a href="${esc(a.url)}" target="_blank" rel="noopener">${esc(a.url)}</a>
+        ${a.lastBackup && !a.lastBackup.startsWith("0001") ? `<br><span class="muted">Letztes Backup: ${esc(new Date(a.lastBackup).toLocaleString())}</span>` : ""}
         ${a.tunnelTarget ? `<br><span class="muted">Tunnel-Ziel in Cloudflare: <code>${esc(a.tunnelTarget)}</code></span>` : ""}</div>
       <div class="row"><span class="badge ${esc(a.state)}">${esc(a.state)}</span>
+        ${a.hasLogin ? `<button class="secondary" data-creds="${esc(a.id)}">Zugangsdaten</button>` : ""}
+        ${a.state !== "static" ? `<button class="secondary" data-update="${esc(a.id)}">Aktualisieren</button>` : ""}
         <button class="secondary" data-backup="${esc(a.id)}">Backup</button>
         <button class="danger" data-remove="${esc(a.id)}">Entfernen</button></div>
     </div></div>`).join("") : '<p class="muted">Noch keine Apps.</p>';
@@ -101,6 +114,7 @@ async function refresh() {
   const f = $("#settings");
   f.email.value = s.email; f.httpPort.value = s.httpPort; f.httpsPort.value = s.httpsPort;
   f.staging.checked = s.staging; f.localCerts.checked = s.localCerts;
+  f.autoBackup.checked = s.autoBackup; f.backupHour.value = s.backupHour; f.backupKeep.value = s.backupKeep;
   $("#cfState").textContent = s.hasCloudflareToken ? "(gesetzt)" : "";
   $("#ttState").textContent = s.hasTunnelToken ? "(gesetzt)" : "";
 }
@@ -110,14 +124,43 @@ $("#install").addEventListener("submit", async e => {
   const f = e.target;
   say("Installiere… das Herunterladen der Images kann einige Minuten dauern.");
   try {
-    const r = await call("POST", "/api/apps", { template: f.template.value, id: f.id.value, host: f.host.value, wwwRedirect: f.wwwRedirect.checked });
-    say(r.warning ? "Installiert, aber: " + r.warning : "Installiert.", !!r.warning);
-    f.reset();
+    const params = {};
+    document.querySelectorAll("#params input").forEach(i => { params[i.name] = i.value; });
+    const r = await call("POST", "/api/apps", { template: f.template.value, id: f.id.value, host: f.host.value, wwwRedirect: f.wwwRedirect.checked, params });
+    const t = catalog.find(t => t.id === f.template.value);
+    say((r.warning ? "Installiert, aber: " + r.warning : "Installiert.") + (t && t.notes ? "\n" + t.notes : ""), !!r.warning);
+    f.reset(); showTemplate();
   } catch (err) { say(err.message, true); }
   refresh();
 });
 
+let catalog = [];
+function showTemplate() {
+  const t = catalog.find(t => t.id === $("#tpl").value);
+  if (!t) return;
+  $("#tplInfo").textContent = t.description + (t.minRamMB ? ` Braucht etwa ${Math.round(t.minRamMB / 1024 * 10) / 10} GB RAM.` : "");
+  $("#params").innerHTML = t.params.map(p => `<div><label for="p-${esc(p.id)}">${esc(p.label)}</label>
+    <input id="p-${esc(p.id)}" name="${esc(p.id)}" ${p.required ? "required" : ""} placeholder="${p.type === "path" ? "/pfad/zum/ordner" : ""}">
+    ${p.help ? `<span class="muted" style="font-size:13px">${esc(p.help)}</span>` : ""}</div>`).join("");
+}
+$("#tpl").addEventListener("change", showTemplate);
+
 $("#apps").addEventListener("click", async e => {
+  const c = e.target.dataset.creds;
+  if (c) {
+    try { const r = await call("GET", "/api/apps/" + encodeURIComponent(c) + "/credentials"); say(r.map(x => `${x.label}: ${x.value}`).join("\n")); }
+    catch (err) { say(err.message, true); }
+    return;
+  }
+  const u = e.target.dataset.update;
+  if (u) {
+    e.target.disabled = true;
+    say("Sichere und aktualisiere… das kann einige Minuten dauern.");
+    try { const r = await call("POST", "/api/apps/" + encodeURIComponent(u) + "/update"); say(r.message, r.rolledBack); }
+    catch (err) { say(err.message, true); }
+    refresh();
+    return;
+  }
   const b = e.target.dataset.backup;
   if (b) {
     e.target.disabled = true;
@@ -142,6 +185,7 @@ $("#settings").addEventListener("submit", async e => {
     await call("PUT", "/api/settings", {
       email: f.email.value, httpPort: Number(f.httpPort.value), httpsPort: Number(f.httpsPort.value),
       staging: f.staging.checked, localCerts: f.localCerts.checked,
+      autoBackup: f.autoBackup.checked, backupHour: Number(f.backupHour.value), backupKeep: Number(f.backupKeep.value),
       cloudflareToken: f.cloudflareToken.value, tunnelToken: f.tunnelToken.value,
     });
     f.cloudflareToken.value = ""; f.tunnelToken.value = "";

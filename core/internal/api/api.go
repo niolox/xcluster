@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/niolox/xcluster/core/internal/catalog"
 	"github.com/niolox/xcluster/core/internal/manager"
 	"github.com/niolox/xcluster/core/internal/store"
 )
@@ -42,6 +43,8 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/apps", s.install)
 	mux.HandleFunc("DELETE /api/apps/{id}", s.remove)
 	mux.HandleFunc("POST /api/apps/{id}/backup", s.backup)
+	mux.HandleFunc("POST /api/apps/{id}/update", s.update)
+	mux.HandleFunc("GET /api/apps/{id}/credentials", s.credentials)
 	mux.HandleFunc("GET /api/doctor", s.doctor)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
@@ -118,14 +121,20 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) catalog(w http.ResponseWriter, r *http.Request) {
 	type item struct {
-		ID          string `json:"id"`
-		Name        string `json:"name"`
-		Description string `json:"description"`
-		MinRAMMB    int    `json:"minRamMB"`
+		ID          string          `json:"id"`
+		Name        string          `json:"name"`
+		Description string          `json:"description"`
+		MinRAMMB    int             `json:"minRamMB"`
+		Params      []catalog.Param `json:"params"`
+		Notes       string          `json:"notes,omitempty"`
 	}
 	var out []item
 	for _, t := range s.M.Catalog.List() {
-		out = append(out, item{t.ID, t.Name, t.Description, t.MinRAMMB})
+		params := t.Params
+		if params == nil {
+			params = []catalog.Param{}
+		}
+		out = append(out, item{t.ID, t.Name, t.Description, t.MinRAMMB, params, t.Notes})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -175,6 +184,29 @@ func (s *Server) backup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, res)
 }
 
+func (s *Server) update(w http.ResponseWriter, r *http.Request) {
+	res, err := s.M.Update(r.Context(), r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, res)
+}
+
+// credentials returns secrets on purpose; the guard keeps it to loopback.
+func (s *Server) credentials(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	creds, err := s.M.Credentials(r.PathValue("id"))
+	if err != nil {
+		fail(w, err)
+		return
+	}
+	if creds == nil {
+		creds = []catalog.Credential{}
+	}
+	writeJSON(w, http.StatusOK, creds)
+}
+
 func (s *Server) doctor(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
 	defer cancel()
@@ -190,6 +222,9 @@ type settingsView struct {
 	HTTPSPort          int    `json:"httpsPort"`
 	HasCloudflareToken bool   `json:"hasCloudflareToken"`
 	HasTunnelToken     bool   `json:"hasTunnelToken"`
+	AutoBackup         bool   `json:"autoBackup"`
+	BackupHour         int    `json:"backupHour"`
+	BackupKeep         int    `json:"backupKeep"`
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +233,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		Email: st.Email, Staging: st.Staging, LocalCerts: st.LocalCerts,
 		HTTPPort: st.HTTPPort, HTTPSPort: st.HTTPSPort,
 		HasCloudflareToken: st.CloudflareToken != "", HasTunnelToken: st.TunnelToken != "",
+		AutoBackup: st.AutoBackup, BackupHour: st.BackupHour, BackupKeep: st.BackupKeep,
 	})
 }
 
@@ -212,6 +248,9 @@ type settingsUpdate struct {
 	ClearCloudflareToken bool    `json:"clearCloudflareToken"`
 	TunnelToken          string  `json:"tunnelToken"`
 	ClearTunnelToken     bool    `json:"clearTunnelToken"`
+	AutoBackup           *bool   `json:"autoBackup"`
+	BackupHour           *int    `json:"backupHour"`
+	BackupKeep           *int    `json:"backupKeep"`
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -256,6 +295,15 @@ func apply(st *store.Settings, u settingsUpdate) {
 	}
 	if u.ClearTunnelToken {
 		st.TunnelToken = ""
+	}
+	if u.AutoBackup != nil {
+		st.AutoBackup = *u.AutoBackup
+	}
+	if u.BackupHour != nil {
+		st.BackupHour = *u.BackupHour
+	}
+	if u.BackupKeep != nil {
+		st.BackupKeep = *u.BackupKeep
 	}
 }
 

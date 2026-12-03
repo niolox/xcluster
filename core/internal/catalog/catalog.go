@@ -2,8 +2,8 @@
 // renders them into concrete container specs for one installed app.
 //
 // Templates are JSON files embedded into the binary. Env values and commands
-// may use Go text/template placeholders: {{.Host}}, {{.AppID}} and
-// {{.Secrets.<name>}}.
+// may use Go text/template placeholders: {{.Host}}, {{.AppID}},
+// {{.Secrets.<name>}} and {{.Params.<id>}}.
 package catalog
 
 import (
@@ -38,6 +38,28 @@ type Service struct {
 	// Data lists "subdir:/container/path" pairs. Each subdir becomes a folder
 	// under the app's data directory, so backups and moves are plain copies.
 	Data []string `json:"data,omitempty"`
+	// Mounts are "hostpath:/container/path[:ro]" binds whose host path comes
+	// from a parameter, e.g. "{{.Params.media}}:/media:ro".
+	Mounts     []string `json:"mounts,omitempty"`
+	Entrypoint []string `json:"entrypoint,omitempty"`
+	// ShmSizeMB sets /dev/shm (PostgreSQL needs more than the 64 MB default).
+	ShmSizeMB int `json:"shmSizeMB,omitempty"`
+}
+
+// Param is a value the user enters at install time.
+type Param struct {
+	ID       string `json:"id"`
+	Label    string `json:"label"`
+	Help     string `json:"help,omitempty"`
+	Type     string `json:"type"` // "path" (existing folder on the host) or "text"
+	Required bool   `json:"required,omitempty"`
+}
+
+// Credential is a login shown to the user after install, e.g. the admin
+// password. Value may use placeholders.
+type Credential struct {
+	Label string `json:"label"`
+	Value string `json:"value"`
 }
 
 // BackupStep runs Cmd inside the app's Service container and stores its
@@ -60,6 +82,10 @@ type Template struct {
 	Entry       Entry        `json:"entry"`
 	Services    []Service    `json:"services,omitempty"`
 	Backup      []BackupStep `json:"backup,omitempty"`
+	Params      []Param      `json:"params,omitempty"`
+	Credentials []Credential `json:"credentials,omitempty"`
+	// Notes are shown after install (first steps, caveats).
+	Notes string `json:"notes,omitempty"`
 }
 
 // Validate checks a template for obvious mistakes.
@@ -89,6 +115,20 @@ func (t *Template) Validate() error {
 			sub, target, ok := strings.Cut(d, ":")
 			if !ok || sub == "" || !strings.HasPrefix(target, "/") || strings.Contains(sub, "..") || strings.Contains(sub, "/") {
 				return fmt.Errorf("template %s: bad data mapping %q", t.ID, d)
+			}
+		}
+	}
+	params := map[string]bool{}
+	for _, p := range t.Params {
+		if p.ID == "" || p.Label == "" || (p.Type != "path" && p.Type != "text") || params[p.ID] {
+			return fmt.Errorf("template %s: bad param %q", t.ID, p.ID)
+		}
+		params[p.ID] = true
+	}
+	for _, s := range t.Services {
+		for _, m := range s.Mounts {
+			if !strings.HasPrefix(m, "{{.Params.") || strings.Count(m, ":") < 1 {
+				return fmt.Errorf("template %s: mount %q must start with a {{.Params.x}} placeholder", t.ID, m)
 			}
 		}
 	}
@@ -186,6 +226,7 @@ type Vars struct {
 	AppID   string
 	Host    string
 	Secrets map[string]string
+	Params  map[string]string
 }
 
 // Render fills placeholders in env values and commands. Unknown secrets are
@@ -193,7 +234,15 @@ type Vars struct {
 func Render(t *Template, v Vars) ([]Service, error) {
 	out := make([]Service, 0, len(t.Services))
 	for _, s := range t.Services {
-		r := Service{Name: s.Name, Image: s.Image, Data: append([]string(nil), s.Data...)}
+		r := Service{Name: s.Name, Image: s.Image, Data: append([]string(nil), s.Data...),
+			Entrypoint: append([]string(nil), s.Entrypoint...), ShmSizeMB: s.ShmSizeMB}
+		for _, m := range s.Mounts {
+			res, err := fill(m, v)
+			if err != nil {
+				return nil, fmt.Errorf("%s/%s mount: %w", t.ID, s.Name, err)
+			}
+			r.Mounts = append(r.Mounts, res)
+		}
 		if len(s.Env) > 0 {
 			r.Env = map[string]string{}
 			for k, val := range s.Env {
@@ -212,6 +261,19 @@ func Render(t *Template, v Vars) ([]Service, error) {
 			r.Cmd = append(r.Cmd, res)
 		}
 		out = append(out, r)
+	}
+	return out, nil
+}
+
+// RenderCredentials fills the credential values for one app.
+func RenderCredentials(t *Template, v Vars) ([]Credential, error) {
+	out := make([]Credential, 0, len(t.Credentials))
+	for _, c := range t.Credentials {
+		val, err := fill(c.Value, v)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, Credential{Label: c.Label, Value: val})
 	}
 	return out, nil
 }

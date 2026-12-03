@@ -1,0 +1,73 @@
+{
+  "id": "nextcloud",
+  "name": "Nextcloud",
+  "description": "Eigene Cloud für Dateien, Kalender und Kontakte, mit MariaDB und Valkey-Cache.",
+  "minRamMB": 2048,
+  "secrets": ["db_password", "db_root_password", "admin_password"],
+  "entry": {"service": "nextcloud", "port": 80},
+  "services": [
+    {
+      "name": "db",
+      "image": "mariadb:11.4",
+      "cmd": ["--transaction-isolation=READ-COMMITTED", "--binlog-format=ROW"],
+      "env": {
+        "MARIADB_DATABASE": "nextcloud",
+        "MARIADB_USER": "nextcloud",
+        "MARIADB_PASSWORD": "{{.Secrets.db_password}}",
+        "MARIADB_ROOT_PASSWORD": "{{.Secrets.db_root_password}}"
+      },
+      "data": ["db:/var/lib/mysql"]
+    },
+    {
+      "name": "redis",
+      "image": "valkey/valkey:8"
+    },
+    {
+      "name": "nextcloud",
+      "image": "nextcloud:32-apache",
+      "env": {
+        "MYSQL_HOST": "db",
+        "MYSQL_DATABASE": "nextcloud",
+        "MYSQL_USER": "nextcloud",
+        "MYSQL_PASSWORD": "{{.Secrets.db_password}}",
+        "NEXTCLOUD_ADMIN_USER": "admin",
+        "NEXTCLOUD_ADMIN_PASSWORD": "{{.Secrets.admin_password}}",
+        "NEXTCLOUD_TRUSTED_DOMAINS": "{{.Host}}",
+        "OVERWRITEPROTOCOL": "https",
+        "TRUSTED_PROXIES": "10.0.0.0/8 172.16.0.0/12 192.168.0.0/16",
+        "APACHE_DISABLE_REWRITE_IP": "1",
+        "REDIS_HOST": "redis",
+        "PHP_UPLOAD_LIMIT": "16G",
+        "PHP_MEMORY_LIMIT": "1G"
+      },
+      "data": ["html:/var/www/html"]
+    },
+    {
+      "name": "cron",
+      "image": "nextcloud:32-apache",
+      "entrypoint": ["/cron.sh"],
+      "env": {
+        "MYSQL_HOST": "db",
+        "REDIS_HOST": "redis"
+      },
+      "data": ["html:/var/www/html"]
+    }
+  ],
+  "backup": [
+    {
+      "service": "db",
+      "file": "db.sql",
+      "cmd": ["sh", "-c", "mariadb-dump -u root -p\"$MARIADB_ROOT_PASSWORD\" --single-transaction --databases \"$MARIADB_DATABASE\""]
+    },
+    {
+      "service": "nextcloud",
+      "file": "nextcloud.tar.gz",
+      "cmd": ["tar", "czf", "-", "-C", "/var/www/html", "."]
+    }
+  ],
+  "credentials": [
+    {"label": "Benutzer", "value": "admin"},
+    {"label": "Passwort", "value": "{{.Secrets.admin_password}}"}
+  ],
+  "notes": "Die Einrichtung beim ersten Start dauert einige Minuten. Danach mit dem Admin-Zugang anmelden (Knopf „Zugangsdaten“)."
+}

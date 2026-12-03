@@ -299,6 +299,15 @@ func (s *Setup) Provision(ctx context.Context) error {
 	if err := os.MkdirAll(stage, 0o755); err != nil {
 		return err
 	}
+	// Copy the binary to the local stage folder first: the starter may sit
+	// on a USB or network drive that WSL cannot mount.
+	bin, err := os.ReadFile(s.LinuxBinary)
+	if err != nil {
+		return err
+	}
+	if err := os.WriteFile(filepath.Join(stage, "metaflared"), bin, 0o755); err != nil {
+		return err
+	}
 	files := map[string]string{"provision.sh": provisionScript, "run.sh": runScript}
 	for name, body := range files {
 		// LF line endings: the scripts run under /bin/sh.
@@ -308,14 +317,31 @@ func (s *Setup) Provision(ctx context.Context) error {
 	}
 	st := linuxPath(stage)
 	s.logf("Installiere Podman und metaflared (das dauert beim ersten Mal ein paar Minuten) …")
-	out, err := s.Exec(ctx, "/bin/sh", st+"/provision.sh", linuxPath(s.LinuxBinary), st+"/run.sh")
+	out, err := s.Exec(ctx, "/bin/sh", st+"/provision.sh", st+"/metaflared", st+"/run.sh")
 	if err != nil {
-		return err
+		return fmt.Errorf("Einrichtung der Linux-Umgebung: %w", err)
+	}
+	if !s.Provisioned(ctx) {
+		return fmt.Errorf("Einrichtung der Linux-Umgebung unvollständig (metaflared oder %s fehlt):\n%s", RunScript, out)
 	}
 	if lines := strings.Split(out, "\n"); len(lines) > 0 {
 		s.logf("%s", lines[len(lines)-1])
 	}
 	return nil
+}
+
+// Provisioned reports whether metaflared and the start script are installed
+// in the distribution. An interrupted first setup leaves the distribution
+// without them; the starter then sets it up again.
+func (s *Setup) Provisioned(ctx context.Context) bool {
+	_, err := s.Exec(ctx, "/bin/sh", "-c", "test -x /usr/local/bin/metaflared && test -f "+RunScript)
+	return err == nil
+}
+
+// Ready reports whether the distribution exists and is set up.
+func (s *Setup) Ready(ctx context.Context) bool {
+	ok, err := s.DistroExists(ctx)
+	return err == nil && ok && s.Provisioned(ctx)
 }
 
 // EnsureMirrored turns on mirrored networking in .wslconfig, so ports of

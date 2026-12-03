@@ -24,6 +24,8 @@ type fakeRunner struct {
 	calls   []call
 	distros []string
 	noWSL   bool
+	// broken: provisioning leaves no metaflared behind.
+	broken bool
 }
 
 func utf16le(s string) []byte {
@@ -50,6 +52,9 @@ func (f *fakeRunner) Run(_ context.Context, name string, args ...string) ([]byte
 	case "--import":
 		f.distros = append(f.distros, args[1])
 	case "--distribution":
+		if args[len(args)-2] == "-c" && f.broken {
+			return nil, errors.New("exit status 1")
+		}
 		return []byte("fetch ...\nprovisioned: podman version 5.7.0, metaflared dev\n"), nil
 	}
 	return nil, nil
@@ -119,7 +124,7 @@ func TestInstallFresh(t *testing.T) {
 		t.Fatalf("no import: %+v", r.calls)
 	}
 	stage := linuxPath(filepath.Join(s.InstallDir, "stage"))
-	if !r.has("wsl.exe", "--distribution", "metaflare", "--user", "root", "--exec", "/bin/sh", stage+"/provision.sh", linuxPath(s.LinuxBinary), stage+"/run.sh") {
+	if !r.has("wsl.exe", "--distribution", "metaflare", "--user", "root", "--exec", "/bin/sh", stage+"/provision.sh", stage+"/metaflared", stage+"/run.sh") {
 		t.Fatalf("no provision: %+v", r.calls)
 	}
 	if b, _ := os.ReadFile(filepath.Join(s.InstallDir, "stage", "run.sh")); !strings.Contains(string(b), "metaflared -engine") {
@@ -223,5 +228,24 @@ func TestUninstall(t *testing.T) {
 	}
 	if !r.has("wsl.exe", "--unregister", "metaflare") || !r.has("schtasks.exe", "/Delete", "/F", "/TN", "Metaflare") || (*elevated)[0] != RemoveFirewallScript {
 		t.Fatalf("%+v %v", r.calls, *elevated)
+	}
+}
+
+func TestReadyAndIncompleteProvision(t *testing.T) {
+	r := &fakeRunner{distros: []string{"metaflare"}, broken: true}
+	s, _ := newSetup(t, r)
+	ctx := context.Background()
+	if s.Ready(ctx) {
+		t.Fatal("unprovisioned distribution reported ready")
+	}
+	if err := s.Provision(ctx); err == nil || !strings.Contains(err.Error(), "unvollständig") {
+		t.Fatalf("got %v", err)
+	}
+	r.broken = false
+	if !s.Ready(ctx) {
+		t.Fatal("not ready")
+	}
+	if b, _ := os.ReadFile(filepath.Join(s.InstallDir, "stage", "metaflared")); string(b) != "ELF" {
+		t.Fatal("binary not staged")
 	}
 }

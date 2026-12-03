@@ -15,6 +15,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"io"
 	"log"
@@ -30,6 +31,7 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf16"
+	"unsafe"
 
 	"github.com/niolox/xcluster/core/internal/winsetup"
 )
@@ -84,6 +86,20 @@ func console() {
 		fmt.Fprintf(f, "--- %s %v\n", time.Now().Format(time.RFC3339), os.Args)
 		log.SetOutput(io.MultiWriter(os.Stdout, f))
 	}
+}
+
+var createMutex = kernel32.NewProc("CreateMutexW")
+
+// singleInstance holds a named mutex for the lifetime of the process, so
+// only one `metaflare run` keeps the core alive.
+func singleInstance() bool {
+	name, _ := syscall.UTF16PtrFromString(`Local\MetaflareSupervisor`)
+	h, _, err := createMutex.Call(0, 0, uintptr(unsafe.Pointer(name)))
+	if h == 0 {
+		return true // cannot tell; better run than not
+	}
+	const errorAlreadyExists = 183
+	return err != syscall.Errno(errorAlreadyExists)
 }
 
 var stdin *bufio.Reader
@@ -182,7 +198,12 @@ func supervise(ctx context.Context, s *winsetup.Setup) error {
 	}
 	defer logf.Close()
 	l := log.New(logf, "", log.LstdFlags)
+	if !s.Ready(ctx) {
+		l.Printf("Linux-Umgebung %q ist nicht eingerichtet. Bitte metaflare.exe doppelklicken oder `metaflare setup` ausführen.", "metaflare")
+		return errors.New("not set up")
+	}
 	backoff := time.Second
+	quickFails := 0
 	for ctx.Err() == nil {
 		if _, err := os.Stat(stopFile()); err == nil {
 			os.Remove(stopFile())
@@ -196,7 +217,10 @@ func supervise(ctx context.Context, s *winsetup.Setup) error {
 		err := cmd.Run()
 		l.Printf("Kern beendet: %v", err)
 		if time.Since(start) > time.Minute {
-			backoff = time.Second
+			backoff, quickFails = time.Second, 0
+		} else if quickFails++; quickFails >= 5 {
+			l.Printf("Kern ist 5-mal direkt nach dem Start beendet worden, gebe auf. Neuer Versuch: metaflare.exe doppelklicken.")
+			return errors.New("core keeps failing")
 		}
 		select {
 		case <-ctx.Done():
@@ -259,7 +283,7 @@ func main() {
 	defer stop()
 
 	if cmd == "run" {
-		if healthy() {
+		if healthy() || !singleInstance() {
 			return // already running
 		}
 		if err := supervise(ctx, newSetup(ctx)); err != nil {
@@ -288,8 +312,8 @@ func dispatch(ctx context.Context, cmd string) error {
 			return nil
 		}
 		// An error here usually means WSL is missing; Install explains it.
-		ok, err := s.DistroExists(ctx)
-		log.Printf("Linux-Umgebung vorhanden: %v (%v), Windows-Build %d", ok, err, s.WindowsBuild)
+		ok := s.Ready(ctx)
+		log.Printf("Linux-Umgebung eingerichtet: %v, Windows-Build %d", ok, s.WindowsBuild)
 		if !ok {
 			fmt.Println("Metaflare wird zum ersten Mal eingerichtet.")
 			if err := s.Install(ctx); err != nil {

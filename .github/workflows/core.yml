@@ -20,10 +20,18 @@ jobs:
       - run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
       - run: go vet ./...
       - run: go test -race ./...
+      - run: GOOS=windows go vet ./cmd/metaflare-win ./internal/winsetup
       - name: Build linux/amd64 and linux/arm64
         run: |
           for arch in amd64 arm64; do
             CGO_ENABLED=0 GOOS=linux GOARCH=$arch go build -trimpath -ldflags "-s -w" -o dist/metaflared-linux-$arch ./cmd/metaflared
+          done
+      - name: Build Windows starter (amd64, arm64)
+        run: |
+          for arch in amd64 arm64; do
+            mkdir -p dist/metaflare-windows-$arch
+            CGO_ENABLED=0 GOOS=windows GOARCH=$arch go build -trimpath -ldflags "-s -w -H=windowsgui" -o dist/metaflare-windows-$arch/metaflare.exe ./cmd/metaflare-win
+            cp dist/metaflared-linux-$arch dist/metaflare-windows-$arch/
           done
       - uses: actions/upload-artifact@v4
         with:

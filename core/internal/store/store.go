@@ -37,6 +37,9 @@ type Settings struct {
 	AutoBackup bool `json:"autoBackup,omitempty"`
 	BackupHour int  `json:"backupHour,omitempty"`
 	BackupKeep int  `json:"backupKeep,omitempty"`
+	// UPnPForward lets the core forward 80/443 in the router via UPnP and
+	// renew the mapping periodically.
+	UPnPForward bool `json:"upnpForward,omitempty"`
 }
 
 // WithDefaults fills unset ports.

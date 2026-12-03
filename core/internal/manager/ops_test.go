@@ -124,7 +124,7 @@ func TestDoctorCGNATAndNoEngine(t *testing.T) {
 	m.IPs = fakeIPs{v4: "100.70.1.1"}
 	m.Store.Update(func(s *store.State) error { s.Settings.HTTPPort, s.Settings.HTTPSPort = 18080, 18443; return nil })
 	c := m.Doctor(context.Background())
-	if statusOf(c, "Container-Engine") != "fail" || statusOf(c, "Öffentliche IP") != "fail" || statusOf(c, "Port 18080") != "ok" {
+	if statusOf(c, "Container-Engine") != "fail" || statusOf(c, "Erreichbarkeit") != "fail" || statusOf(c, "Port 18080") != "ok" {
 		t.Fatalf("checks: %+v", c)
 	}
 }

@@ -140,3 +140,15 @@ func TestCatalogAndCredentials(t *testing.T) {
 		t.Fatalf("bad hour: %d", rec.Code)
 	}
 }
+
+func TestReachabilityAndUPnPSetting(t *testing.T) {
+	h, m := newServer(t)
+	rec := do(h, "GET", "/api/reachability", "", false)
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"mode":"unknown"`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+	rec = do(h, "PUT", "/api/settings", `{"upnpForward":true}`, true)
+	if rec.Code != 200 || !m.Store.Get().Settings.UPnPForward || !strings.Contains(rec.Body.String(), `"upnpForward":true`) {
+		t.Fatalf("%d %s", rec.Code, rec.Body)
+	}
+}

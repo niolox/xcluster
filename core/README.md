@@ -5,7 +5,8 @@ Er installiert Apps aus einem Katalog als Container, betreibt **einen gemeinsame
 Caddy** für alle Apps (jede unter ihrer eigenen Adresse, automatisch per HTTPS),
 aktualisiert DNS-Einträge bei Cloudflare und liefert eine Web-Oberfläche aus.
 
-Stand: Phase 2 des Plans, nur Linux. Er hat den früheren Python-MVP abgelöst.
+Stand: Phase 3 des Plans: Linux, dazu Windows über eine eigene WSL2-Distribution
+(Abschnitt „Windows“). Er hat den früheren Python-MVP abgelöst.
 
 ## Was er kann
 
@@ -25,7 +26,13 @@ Stand: Phase 2 des Plans, nur Linux. Er hat den früheren Python-MVP abgelöst.
 - **Updates:** sichert die App, holt neue Images, erstellt die Container neu und kehrt zu den alten
   Images zurück, wenn nach 20 Sekunden nicht alle Container laufen.
 - **Zugangsdaten:** z. B. das erzeugte Nextcloud-Admin-Passwort, abrufbar in der Oberfläche.
-- **Systemprüfung:** Engine, Datenordner, Caddy, freie Ports, öffentliche IP/CGNAT, DNS jeder App.
+- **Erreichbarkeit erkennen:** fragt den Router per UPnP nach seiner WAN-IP und vergleicht sie mit
+  der öffentlichen IP. Gleich → Portfreigabe funktioniert. Abweichend (CGNAT, DS-Lite, zweiter Router)
+  → Empfehlung Cloudflare-Tunnel. Ohne UPnP: Hinweis, was im Router zu prüfen ist.
+- **Automatische Portfreigabe (optional):** leitet 80/443 per UPnP auf die Caddy-Ports weiter und
+  erneuert die Freigabe alle 30 Minuten (Lease 1 Stunde, bei Routern ohne Lease unbefristet).
+- **Systemprüfung:** Engine, Datenordner, Caddy, freie Ports, öffentliche IP, Erreichbarkeit,
+  Portfreigabe, DNS jeder App.
 
 ## Starten
 
@@ -48,6 +55,29 @@ Einstellungen 8080/8443 wählen und im Router 80→8080 und 443→8443 weiterlei
 **Lokal ausprobieren:** In den Einstellungen „Nur lokal testen“ anhaken und Adressen wie
 `blog.localhost` verwenden. Caddy stellt dann eigene Zertifikate aus.
 
+## Windows
+
+`metaflare.exe` (aus `cmd/metaflare-win`) liegt zusammen mit `metaflared-linux-amd64` in einem
+Ordner. Doppelklick richtet beim ersten Mal alles ein und öffnet danach die Oberfläche:
+
+1. Prüft WSL 2. Fehlt es, bietet er `wsl --install --no-distribution` an (Administrator, danach Neustart).
+2. Lädt das aktuelle Alpine-minirootfs, prüft die SHA-256-Summe aus der offiziellen Release-Liste und
+   importiert es als eigene Distribution `metaflare` (`%LOCALAPPDATA%\Metaflare\wsl`).
+3. Installiert darin Podman (rootful) und `metaflared`. Bei jedem `metaflare setup` wird beides aktualisiert.
+4. Schaltet in `%USERPROFILE%\.wslconfig` das gespiegelte Netzwerk ein (`networkingMode=mirrored`,
+   ab Windows 11 22H2), damit Apps im Heimnetz und für UPnP sichtbar sind. Die alte Datei wird als
+   `.wslconfig.metaflare-backup` gesichert; WSL startet nach Rückfrage neu.
+5. Öffnet die HTTP/HTTPS-Ports in der Hyper-V- und der Windows-Firewall (UAC-Abfrage).
+6. Legt die Aufgabe „Metaflare“ an, die den Kern bei der Anmeldung startet.
+
+Befehle: `metaflare setup`, `metaflare run` (Kern am Leben halten, startet ihn nach Absturz neu),
+`metaflare stop`, `metaflare uninstall` (löscht die Distribution samt App-Daten).
+Protokoll: `%LOCALAPPDATA%\Metaflare\metaflare.log`. Die Daten liegen in der Distribution unter
+`/var/lib/metaflare`.
+
+Bauen: `GOOS=windows go build -ldflags "-H=windowsgui" -o metaflare.exe ./cmd/metaflare-win`.
+Die CI legt beide Dateien als Paket `metaflare-windows-<arch>` ab.
+
 ## REST-API
 
 Alle schreibenden Aufrufe brauchen den Header `X-Metaflare-Request: 1`.
@@ -64,6 +94,7 @@ Alle schreibenden Aufrufe brauchen den Header `X-Metaflare-Request: 1`.
 | GET | `/api/apps/{id}/credentials` | Zugangsdaten der App (nur lokal) |
 | POST | `/api/apps/{id}/backup` | Backup anlegen, antwortet mit den Dateipfaden |
 | GET | `/api/doctor` | Systemprüfung |
+| GET | `/api/reachability` | Direkt erreichbar oder Tunnel nötig? (Router-WAN-IP vs. öffentliche IP) |
 | POST | `/api/dns/sync` | DNS-Einträge jetzt aktualisieren |
 
 ## Vorlagen
@@ -90,6 +121,8 @@ Passwörter werden pro App zufällig erzeugt (`secrets`).
 | `internal/proxy` | Caddy-JSON-Konfiguration bauen und per Admin-API laden |
 | `internal/manager` | Installieren, Entfernen, Caddy/Tunnel betreiben, DNS abgleichen |
 | `internal/dns` | Öffentliche IP, CGNAT-Erkennung, Cloudflare-DNS |
+| `internal/upnp` | Router per UPnP IGD finden, WAN-IP abfragen, Ports freigeben |
+| `internal/winsetup`, `cmd/metaflare-win` | Windows-Starter: WSL2-Distribution, Netzwerk, Firewall, Autostart |
 | `internal/store` | Zustand als JSON-Datei (Modus 0600, enthält Passwörter) |
 | `internal/api`, `internal/webui` | REST-API und Oberfläche |
 
@@ -108,7 +141,16 @@ Keine externen Go-Module. Tests: `go test ./...`.
   läuft. Jellyfin startet mit eingebundenem Medienordner. Backup von Nextcloud und
   `metaflared update` für Jellyfin (mit Neustart hinter Caddy) funktionieren.
 
-**Nicht getestet:** Immich (die Images liegen bei ghcr.io, das in der Testumgebung gesperrt
+- Phase 3: UPnP-Client gegen einen nachgebauten Router (Beschreibung, WAN-IP, Freigabe, Fehler 606
+  und 725), Erkennung aller Fälle (direkt, CGNAT, zweiter Router, DS-Lite, kein UPnP). Der Kern
+  antwortet ohne Router nach etwa 3 Sekunden mit „unklar“. Windows-Starter mit nachgebauten
+  Windows-Befehlen (Erstinstallation, zweiter Lauf, fehlendes WSL, Prüfsummenfehler, `.wslconfig`-Varianten,
+  Deinstallation); `metaflare.exe` baut für amd64 und arm64. Das Einrichtungsskript lief in einem
+  Alpine-Container mit nachgebauten Paketbefehlen.
+
+**Nicht getestet:** **Windows auf echter Hardware** (WSL-Import, Podman in WSL, gespiegeltes Netzwerk,
+Firewall, Autostart: hier gab es kein Windows), UPnP mit einem echten Router, die Installation der
+Alpine-Pakete (Paketserver in der Testumgebung gesperrt), Immich (die Images liegen bei ghcr.io, das in der Testumgebung gesperrt
 war), ein echter Rollback nach fehlgeschlagenem Update (nur mit nachgebauter Engine),
 echte Let's-Encrypt-Zertifikate, echter Cloudflare-Tunnel und echte
 Cloudflare-DNS-API (brauchen Domain und Konto), rootless Podman.
@@ -122,3 +164,6 @@ Cloudflare-DNS-API (brauchen Domain und Konto), rootless Podman.
 - Rollback setzt nur die Images zurück. Hat die neue Version die Datenbank schon migriert,
   hilft nur das Backup von vor dem Update.
 - Kein Login für die Oberfläche (sie lauscht nur auf 127.0.0.1).
+- Windows 10 kennt kein gespiegeltes WSL-Netzwerk: Apps sind dort nur auf dem PC selbst erreichbar
+  (oder über den Tunnel).
+- UPnP-Freigaben betreffen nur IPv4. Für IPv6 muss die Firewall des Routers von Hand geöffnet werden.

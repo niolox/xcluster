@@ -55,6 +55,8 @@ var (
 	kernel32      = syscall.NewLazyDLL("kernel32.dll")
 	attachConsole = kernel32.NewProc("AttachConsole")
 	allocConsole  = kernel32.NewProc("AllocConsole")
+	setOutputCP   = kernel32.NewProc("SetConsoleOutputCP")
+	setInputCP    = kernel32.NewProc("SetConsoleCP")
 	ownConsole    bool
 )
 
@@ -66,14 +68,22 @@ func console() {
 		allocConsole.Call()
 		ownConsole = true
 	}
+	// UTF-8, so umlauts are shown correctly.
+	setOutputCP.Call(65001)
+	setInputCP.Call(65001)
 	if f, err := os.OpenFile("CONOUT$", os.O_WRONLY, 0); err == nil {
 		os.Stdout, os.Stderr = f, f
 	}
 	if f, err := os.OpenFile("CONIN$", os.O_RDONLY, 0); err == nil {
 		os.Stdin = f
 	}
-	log.SetOutput(os.Stdout)
 	log.SetFlags(0)
+	log.SetOutput(os.Stdout)
+	os.MkdirAll(dataDir(), 0o755)
+	if f, err := os.OpenFile(filepath.Join(dataDir(), "setup.log"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o644); err == nil {
+		fmt.Fprintf(f, "--- %s %v\n", time.Now().Format(time.RFC3339), os.Args)
+		log.SetOutput(io.MultiWriter(os.Stdout, f))
+	}
 }
 
 var stdin *bufio.Reader
@@ -221,7 +231,16 @@ func startBackground() error {
 		time.Sleep(time.Second)
 	}
 	fmt.Println()
-	return fmt.Errorf("der Kern antwortet nicht; Protokoll: %s", filepath.Join(dataDir(), "metaflare.log"))
+	logPath := filepath.Join(dataDir(), "metaflare.log")
+	if b, err := os.ReadFile(logPath); err == nil {
+		lines := strings.Split(strings.TrimSpace(string(b)), "\n")
+		if len(lines) > 25 {
+			lines = lines[len(lines)-25:]
+		}
+		fmt.Println("Letzte Zeilen des Protokolls:")
+		fmt.Println(strings.Join(lines, "\n"))
+	}
+	return fmt.Errorf("der Kern antwortet nicht; Protokoll: %s", logPath)
 }
 
 func pause() {
@@ -252,7 +271,7 @@ func main() {
 	console()
 	err := dispatch(ctx, cmd)
 	if err != nil {
-		fmt.Println("Fehler:", err)
+		log.Println("Fehler:", err)
 	}
 	pause()
 	if err != nil {
@@ -269,7 +288,9 @@ func dispatch(ctx context.Context, cmd string) error {
 			return nil
 		}
 		// An error here usually means WSL is missing; Install explains it.
-		if ok, _ := s.DistroExists(ctx); !ok {
+		ok, err := s.DistroExists(ctx)
+		log.Printf("Linux-Umgebung vorhanden: %v (%v), Windows-Build %d", ok, err, s.WindowsBuild)
+		if !ok {
 			fmt.Println("Metaflare wird zum ersten Mal eingerichtet.")
 			if err := s.Install(ctx); err != nil {
 				return err

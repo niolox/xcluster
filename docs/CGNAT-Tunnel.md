@@ -6,7 +6,11 @@ Viele Anschlüsse (Glasfaser, Kabel, Mobilfunk, DS-Lite) haben keine eigene
 öffentliche IPv4. Dann kommen Anfragen aus dem Internet nie bei deinem Router an,
 und Portweiterleitung funktioniert nicht.
 
-So prüfst du es:
+Meist erledigt das der Kern: Ist UPnP im Router an, fragt er die WAN-IP selbst ab und
+zeigt oben in der Oberfläche „Direkt erreichbar“ oder „Tunnel nötig“
+(`GET /api/reachability`, auch in `metaflared doctor`).
+
+Ohne UPnP prüfst du es von Hand:
 
 1. `metaflared doctor` zeigt deine öffentliche IPv4 (und warnt, wenn sie im CGNAT-Bereich liegt).
 2. Im Router die **WAN-/Internet-IP** ansehen (FRITZ!Box: *Übersicht* oder *Internet > Online-Monitor*).

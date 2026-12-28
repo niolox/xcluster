@@ -46,6 +46,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("POST /api/apps/{id}/update", s.update)
 	mux.HandleFunc("GET /api/apps/{id}/credentials", s.credentials)
 	mux.HandleFunc("GET /api/doctor", s.doctor)
+	mux.HandleFunc("GET /api/reachability", s.reachability)
 	mux.HandleFunc("GET /api/settings", s.getSettings)
 	mux.HandleFunc("PUT /api/settings", s.putSettings)
 	mux.HandleFunc("POST /api/dns/sync", s.syncDNS)
@@ -213,6 +214,12 @@ func (s *Server) doctor(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.M.Doctor(ctx))
 }
 
+func (s *Server) reachability(w http.ResponseWriter, r *http.Request) {
+	ctx, cancel := context.WithTimeout(r.Context(), 20*time.Second)
+	defer cancel()
+	writeJSON(w, http.StatusOK, s.M.Reachability(ctx))
+}
+
 // settingsView hides tokens; it only says whether they are set.
 type settingsView struct {
 	Email              string `json:"email"`
@@ -225,6 +232,7 @@ type settingsView struct {
 	AutoBackup         bool   `json:"autoBackup"`
 	BackupHour         int    `json:"backupHour"`
 	BackupKeep         int    `json:"backupKeep"`
+	UPnPForward        bool   `json:"upnpForward"`
 }
 
 func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
@@ -234,6 +242,7 @@ func (s *Server) getSettings(w http.ResponseWriter, r *http.Request) {
 		HTTPPort: st.HTTPPort, HTTPSPort: st.HTTPSPort,
 		HasCloudflareToken: st.CloudflareToken != "", HasTunnelToken: st.TunnelToken != "",
 		AutoBackup: st.AutoBackup, BackupHour: st.BackupHour, BackupKeep: st.BackupKeep,
+		UPnPForward: st.UPnPForward,
 	})
 }
 
@@ -251,6 +260,7 @@ type settingsUpdate struct {
 	AutoBackup           *bool   `json:"autoBackup"`
 	BackupHour           *int    `json:"backupHour"`
 	BackupKeep           *int    `json:"backupKeep"`
+	UPnPForward          *bool   `json:"upnpForward"`
 }
 
 func (s *Server) putSettings(w http.ResponseWriter, r *http.Request) {
@@ -304,6 +314,9 @@ func apply(st *store.Settings, u settingsUpdate) {
 	}
 	if u.BackupKeep != nil {
 		st.BackupKeep = *u.BackupKeep
+	}
+	if u.UPnPForward != nil {
+		st.UPnPForward = *u.UPnPForward
 	}
 }
 

@@ -23,6 +23,7 @@
   .grid { display:grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; }
   .badge { font-size:12px; padding:2px 8px; border-radius:999px; border:1px solid var(--line); }
   .badge.running, .badge.static { color:var(--ok); border-color:var(--ok); }
+  #reach.direct { border-color:var(--ok); } #reach.tunnel { border-color:var(--bad); }
   .badge.stopped, .badge.partial { color:var(--bad); border-color:var(--bad); }
   #msg { white-space: pre-wrap; }
   code { font-size: 13px; }
@@ -33,6 +34,7 @@
   <h1>Metaflare</h1>
   <p class="muted" id="health">Verbinde…</p>
   <div id="msg" class="card" hidden></div>
+  <div id="reach" class="card"><div class="row"><span id="reachText" class="muted">Prüfe die Erreichbarkeit aus dem Internet…</span><button type="button" class="secondary" id="reachBtn">Neu prüfen</button></div></div>
 
   <h2>Installierte Apps</h2>
   <div id="apps"><p class="muted">Noch keine Apps.</p></div>
@@ -63,6 +65,7 @@
     <input id="cf" name="cloudflareToken" type="password" autocomplete="off" placeholder="leer lassen = unverändert">
     <label for="tt">Cloudflare-Tunnel-Token (bei CGNAT) <span id="ttState" class="muted"></span></label>
     <input id="tt" name="tunnelToken" type="password" autocomplete="off" placeholder="leer lassen = unverändert">
+    <label><input type="checkbox" name="upnpForward"> Ports 80 und 443 automatisch im Router freigeben (UPnP)</label>
     <label><input type="checkbox" name="autoBackup"> Täglich automatisch sichern</label>
     <div class="grid">
       <div><label for="backupHour">Uhrzeit (Stunde, 0–23)</label><input id="backupHour" name="backupHour" type="number" min="0" max="23"></div>
@@ -114,6 +117,7 @@ async function refresh() {
   const f = $("#settings");
   f.email.value = s.email; f.httpPort.value = s.httpPort; f.httpsPort.value = s.httpsPort;
   f.staging.checked = s.staging; f.localCerts.checked = s.localCerts;
+  f.upnpForward.checked = s.upnpForward;
   f.autoBackup.checked = s.autoBackup; f.backupHour.value = s.backupHour; f.backupKeep.value = s.backupKeep;
   $("#cfState").textContent = s.hasCloudflareToken ? "(gesetzt)" : "";
   $("#ttState").textContent = s.hasTunnelToken ? "(gesetzt)" : "";
@@ -185,6 +189,7 @@ $("#settings").addEventListener("submit", async e => {
     await call("PUT", "/api/settings", {
       email: f.email.value, httpPort: Number(f.httpPort.value), httpsPort: Number(f.httpsPort.value),
       staging: f.staging.checked, localCerts: f.localCerts.checked,
+      upnpForward: f.upnpForward.checked,
       autoBackup: f.autoBackup.checked, backupHour: Number(f.backupHour.value), backupKeep: Number(f.backupKeep.value),
       cloudflareToken: f.cloudflareToken.value, tunnelToken: f.tunnelToken.value,
     });
@@ -208,7 +213,24 @@ $("#doctor").addEventListener("click", async () => {
   } catch (err) { say(err.message, true); }
 });
 
+async function reach() {
+  const t = $("#reachText"), box = $("#reach");
+  t.textContent = "Prüfe die Erreichbarkeit aus dem Internet…"; box.className = "card";
+  try {
+    const r = await call("GET", "/api/reachability");
+    const head = r.tunnelActive ? "Tunnel aktiv. " : { direct: "Direkt erreichbar. ", tunnel: "Tunnel nötig. ", unknown: "Erreichbarkeit unklar. " }[r.mode] || "";
+    let text = head + r.message;
+    if (r.tunnelActive) text = "Tunnel aktiv: Apps sind ohne offene Ports erreichbar.";
+    else if (r.mode === "tunnel") text += " Tunnel-Token unten in den Einstellungen eintragen.";
+    else if (r.forwarded) text += " Ports sind per UPnP freigegeben.";
+    else if (r.forwardError) text += " UPnP-Freigabe fehlgeschlagen: " + r.forwardError;
+    t.textContent = text; t.className = ""; box.className = "card " + (r.tunnelActive ? "direct" : r.mode);
+  } catch (err) { t.textContent = "Erreichbarkeit nicht prüfbar: " + err.message; }
+}
+$("#reachBtn").addEventListener("click", reach);
+
 refresh();
+reach();
 </script>
 </body>
 </html>

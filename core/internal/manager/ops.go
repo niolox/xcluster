@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"github.com/niolox/xcluster/core/internal/catalog"
-	"github.com/niolox/xcluster/core/internal/dns"
 	"github.com/niolox/xcluster/core/internal/store"
 )
 
@@ -402,23 +401,34 @@ func (m *Manager) Doctor(ctx context.Context) []Check {
 		}
 	}
 
-	var v4, v6 string
-	if m.IPs != nil {
-		var err error
-		v4, v6, err = m.IPs.PublicIPs(ctx)
+	r := m.Reachability(ctx)
+	v4, v6 := r.PublicIPv4, r.PublicIPv6
+	if v4 != "" || v6 != "" {
+		add("Öffentliche IP", "ok", strings.TrimSpace(v4+" "+v6))
+	}
+	switch {
+	case r.TunnelActive:
+		add("Erreichbarkeit", "ok", "Tunnel-Modus: Hostnamen werden in Cloudflare dem Tunnel zugeordnet")
+	case r.Mode == ModeDirect:
+		add("Erreichbarkeit", "ok", r.Message)
+	case r.Mode == ModeTunnel:
+		add("Erreichbarkeit", "fail", r.Message+" Anleitung: docs/CGNAT-Tunnel.md")
+	default:
+		add("Erreichbarkeit", "warn", r.Message)
+	}
+	if !r.TunnelActive {
 		switch {
-		case err != nil:
-			add("Öffentliche IP", "warn", "nicht ermittelbar: "+err.Error())
-		case dns.IsCGNAT(v4):
-			add("Öffentliche IP", "fail", v4+" liegt im CGNAT-Bereich: Portfreigaben funktionieren nicht. Nutze den Cloudflare-Tunnel.")
-		default:
-			add("Öffentliche IP", "ok", strings.TrimSpace(v4+" "+v6))
-			add("Router", "warn", "Prüfe, ob die WAN-IP im Router "+v4+" ist. Weicht sie ab (z. B. 100.64.x.x), bist du hinter CGNAT. Ports 80/443 müssen auf dieses Gerät weitergeleitet sein.")
+		case st.Settings.UPnPForward && r.Forwarded:
+			add("Portfreigabe", "ok", fmt.Sprintf("per UPnP: 80 → %d, 443 → %d", s.HTTPPort, s.HTTPSPort))
+		case st.Settings.UPnPForward:
+			add("Portfreigabe", "fail", "UPnP-Freigabe fehlgeschlagen: "+orText(r.ForwardErr, "noch nicht versucht")+". Ports 80 und 443 im Router von Hand auf dieses Gerät weiterleiten.")
+		case r.Mode == ModeDirect && r.UPnP:
+			add("Portfreigabe", "warn", "Ports 80 und 443 müssen auf dieses Gerät weitergeleitet sein. Der Kern kann das per UPnP übernehmen (Einstellungen).")
+		case r.Mode != ModeTunnel:
+			add("Portfreigabe", "warn", "Ports 80 und 443 müssen im Router auf dieses Gerät weitergeleitet sein.")
 		}
 	}
-
-	if st.Settings.TunnelToken != "" {
-		add("Erreichbarkeit", "ok", "Tunnel-Modus: Hostnamen werden in Cloudflare dem Tunnel zugeordnet")
+	if r.TunnelActive {
 		return out
 	}
 	res := m.Resolver
@@ -458,6 +468,13 @@ func contains(list []string, s string) bool {
 		}
 	}
 	return false
+}
+
+func orText(s, alt string) string {
+	if s == "" {
+		return alt
+	}
+	return s
 }
 
 func orUnknown(s string) string {

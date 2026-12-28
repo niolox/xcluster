@@ -87,6 +87,8 @@ func run(listen, dataDir, socket, adminURL string, dyndns time.Duration) error {
 		Store:   st,
 		IPs:     &dns.IPFinder{},
 		NewDNS:  func(token string) manager.DNSProvider { return &dns.Cloudflare{Token: token} },
+
+		FindRouter: manager.FindUPnP,
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
@@ -102,6 +104,7 @@ func run(listen, dataDir, socket, adminURL string, dyndns time.Duration) error {
 		log.Printf("caddy ready, %d app(s) routed", len(m.Routes()))
 	}()
 	go m.RunScheduler(ctx, log.Printf)
+	go m.RunPortForward(ctx, log.Printf)
 	if dyndns > 0 {
 		go m.RunDynDNS(ctx, dyndns, log.Printf)
 	}

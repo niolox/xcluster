@@ -234,7 +234,7 @@ func supervise(ctx context.Context, s *winsetup.Setup) error {
 }
 
 // startBackground launches `metaflare run` detached and waits for the UI.
-func startBackground() error {
+func startBackground(ctx context.Context, s *winsetup.Setup) error {
 	exe, err := os.Executable()
 	if err != nil {
 		return err
@@ -264,7 +264,18 @@ func startBackground() error {
 		fmt.Println("Letzte Zeilen des Protokolls:")
 		fmt.Println(strings.Join(lines, "\n"))
 	}
-	return fmt.Errorf("der Kern antwortet nicht; Protokoll: %s", logPath)
+	fmt.Println()
+	fmt.Println(s.Hint(ctx))
+	return fmt.Errorf("der Kern antwortet nicht. %s", diagnose(ctx, s))
+}
+
+func diagnose(ctx context.Context, s *winsetup.Setup) string {
+	fmt.Println("Sammle Angaben zur Fehlersuche …")
+	path, err := s.Diagnose(ctx)
+	if err != nil {
+		return "Diagnose fehlgeschlagen: " + err.Error()
+	}
+	return "Bitte diese Datei schicken: " + path
 }
 
 func pause() {
@@ -320,7 +331,7 @@ func dispatch(ctx context.Context, cmd string) error {
 				return err
 			}
 		}
-		if err := startBackground(); err != nil {
+		if err := startBackground(ctx, s); err != nil {
 			return err
 		}
 		openBrowser()
@@ -331,6 +342,9 @@ func dispatch(ctx context.Context, cmd string) error {
 			return err
 		}
 		fmt.Println("Fertig. Starten mit: metaflare")
+		return nil
+	case "diagnose":
+		fmt.Println(diagnose(ctx, s))
 		return nil
 	case "stop":
 		os.MkdirAll(dataDir(), 0o755)
@@ -346,7 +360,7 @@ func dispatch(ctx context.Context, cmd string) error {
 		os.WriteFile(stopFile(), nil, 0o644)
 		return s.Uninstall(ctx)
 	default:
-		fmt.Println("Befehle: metaflare [setup|run|stop|uninstall]")
+		fmt.Println("Befehle: metaflare [setup|run|stop|diagnose|uninstall]")
 		return nil
 	}
 }

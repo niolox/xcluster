@@ -249,3 +249,25 @@ func TestReadyAndIncompleteProvision(t *testing.T) {
 		t.Fatal("binary not staged")
 	}
 }
+
+func TestDiagnose(t *testing.T) {
+	r := &fakeRunner{distros: []string{"metaflare"}}
+	s, _ := newSetup(t, r)
+	os.MkdirAll(s.InstallDir, 0o755)
+	os.WriteFile(filepath.Join(s.InstallDir, "metaflare.log"), []byte("starte Kern\nKern beendet: exit status 2\n"), 0o644)
+	os.WriteFile(filepath.Join(s.HomeDir, ".wslconfig"), []byte("[wsl2]\nnetworkingMode=mirrored\n"), 0o644)
+	path, err := s.Diagnose(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(path)
+	for _, want := range []string{"== Distributionen ==\nmetaflare", "networkingMode=mirrored", "Kern beendet: exit status 2", "== Kern in Linux ==", "Hyper-V-Firewall"} {
+		if !strings.Contains(string(b), want) {
+			t.Errorf("missing %q in\n%s", want, b)
+		}
+	}
+	// The fake returns no JSON for the health check: core counts as down.
+	if s.InsideHealthy(context.Background()) || !strings.Contains(s.Hint(context.Background()), "läuft in der Linux-Umgebung nicht") {
+		t.Fatal("hint")
+	}
+}
